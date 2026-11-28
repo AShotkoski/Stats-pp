@@ -7,3 +7,9 @@
 node_modules/
 __pycache__/
 dist/
+
+# agent instructions and private notes
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+notes/
