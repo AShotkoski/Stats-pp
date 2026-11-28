@@ -1220,8 +1220,10 @@ const TMSCharts = (() => {
     hit.addEventListener('pointercancel', endDrag);
     hit.addEventListener('pointermove', ev => {
       if (drag) {
-        view.yaw = drag.yaw + (ev.clientX - drag.x) * DRAG_DEG_PER_PX;
-        view.pitch = Math.min(90, Math.max(0, drag.pitch - (ev.clientY - drag.y) * DRAG_DEG_PER_PX));
+        // grab: the near side (lower half) follows the cursor. d(screen x)/d(yaw) = -dz there, so yaw falls
+        // when dragging right; dragging up (dy < 0) lowers the pitch toward the horizon (same as the plugin)
+        view.yaw = drag.yaw - (ev.clientX - drag.x) * DRAG_DEG_PER_PX;
+        view.pitch = Math.min(90, Math.max(0, drag.pitch + (ev.clientY - drag.y) * DRAG_DEG_PER_PX));
         layout();
         return;
       }

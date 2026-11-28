@@ -915,8 +915,10 @@ namespace StatsWindow {
                 posDrag = false;
             } else {
                 vec2 dd = UI::GetMouseDragDelta(UI::MouseButton::Left, 0.0f);
-                posYaw = posYaw0 + dd.x * DRAG_DEG_PER_PX;
-                posPitch = Math::Clamp(posPitch0 - dd.y * DRAG_DEG_PER_PX, 0.0f, 90.0f);
+                // grab: the near side (lower half) follows the cursor. d(screen x)/d(yaw) = -dz there, so
+                // yaw falls when dragging right; dragging up (dd.y < 0) lowers the pitch toward the horizon
+                posYaw = posYaw0 - dd.x * DRAG_DEG_PER_PX;
+                posPitch = Math::Clamp(posPitch0 + dd.y * DRAG_DEG_PER_PX, 0.0f, 90.0f);
             }
         }
         if (posYaw != map.projYaw || posPitch != map.projPitch) StatsData::Project(map, posYaw, posPitch);

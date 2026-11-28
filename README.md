@@ -1,4 +1,4 @@
-# Stats++ (0.7.0)
+# Stats++ (0.7.1)
 
 Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
 stats into SQLite, shows a small HUD and a stats window, and comes with an offline web viewer (`viewer/`).
