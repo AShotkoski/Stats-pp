@@ -127,6 +127,12 @@ class PbRow : RaceTimeRow {
     int64 Value() override { return g_map.best; }
 }
 
+class NoRespRow : RaceTimeRow {
+    NoRespRow() { super("Best no-respawn"); }
+    StatVisibility Vis() override { return S_VisNoResp; }
+    int64 Value() override { return g_map.hist.bestNoRespMs; }
+}
+
 class LastFinishRow : RaceTimeRow {
     LastFinishRow() { super("Last finish"); }
     StatVisibility Vis() override { return S_VisLastFinish; }
@@ -183,7 +189,7 @@ class RankRow : StatRow {
 namespace Overlay {
     array<StatRow@> rows = {
         WallRow(), ActiveRow(), RaceRow(), RunsRow(), FinishesRow(), ResetsRow(), RespawnsRow(),
-        PbRow(), FirstFinishRow(), LastFinishRow(), AvgFinishRow(), RankRow()
+        PbRow(), NoRespRow(), FirstFinishRow(), LastFinishRow(), AvgFinishRow(), RankRow()
     };
 
     void Invalidate() {

@@ -22,11 +22,12 @@ namespace Db {
     const string SQL_TOTALS_SESSIONS = "SELECT COALESCE(SUM(wall_ms), 0) AS wall, COALESCE(SUM(active_ms), 0) AS active FROM sessions WHERE map_uid = ? AND id <> ?";
     const string SQL_TOTALS_RUNS = "SELECT COUNT(*) AS n, COALESCE(SUM(end_reason = 'finish'), 0) AS fin, COALESCE(SUM(end_reason = 'reset'), 0) AS rst, COALESCE(SUM(respawns), 0) AS resp, COALESCE(SUM(duration_ms), 0) AS race, COALESCE(MIN(finish_ms), -1) AS best FROM runs WHERE map_uid = ?";
 
-    const string SQL_RUN_INSERT = "INSERT INTO runs (session_id, map_uid, started_at, end_reason, duration_ms, finish_ms, max_cp, respawns, is_pb, end_x, end_y, end_z, end_speed, ended_at, active_ms, distance) VALUES (?, ?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), ?, ?, ?)";
+    const string SQL_RUN_INSERT = "INSERT INTO runs (session_id, map_uid, started_at, end_reason, duration_ms, finish_ms, max_cp, respawns, is_pb, end_x, end_y, end_z, end_speed, ended_at, active_ms, distance, no_respawn_ms) VALUES (?, ?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), ?, ?, ?, NULLIF(?, -2147483647))";
 
     // map history for the HUD (loaded on map enter)
     const string SQL_FINISH_AGG = "SELECT COUNT(finish_ms) AS n, COALESCE(SUM(finish_ms), 0) AS total FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL";
     const string SQL_FIRST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id ASC LIMIT 1";
+    const string SQL_BEST_NORESP = "SELECT COALESCE(MIN(no_respawn_ms), -1) AS b FROM runs WHERE map_uid = ?";
     const string SQL_LAST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id DESC LIMIT 1";
     // all zones of the most recent fetch, in API order (World, continent, country, region)
     const string SQL_LATEST_RANKS = "SELECT position, COALESCE(score, requested_score, -1) AS sc FROM ranks WHERE map_uid = ? AND fetched_at = (SELECT MAX(fetched_at) FROM ranks WHERE map_uid = ?) AND run_id = (SELECT run_id FROM ranks WHERE map_uid = ? ORDER BY fetched_at DESC, run_id DESC LIMIT 1) ORDER BY rowid";
@@ -280,6 +281,7 @@ namespace Db {
                 st.Bind(14, r.endedAt);
                 st.Bind(15, r.runActiveMs);
                 st.Bind(16, double(r.distance));
+                st.Bind(17, int64(r.endReason == END_FINISH ? r.noRespawnMs : NULL_INT));
                 st.Execute();
             }
             int64 runId = LastId();
@@ -354,6 +356,11 @@ namespace Db {
             auto st = db.Prepare(SQL_LAST_FINISH);
             st.Bind(1, uid);
             if (st.NextRow()) h.lastFinishMs = st.GetColumnInt64("finish_ms");
+        }
+        {
+            auto st = db.Prepare(SQL_BEST_NORESP);
+            st.Bind(1, uid);
+            if (st.NextRow()) h.bestNoRespMs = st.GetColumnInt64("b");
         }
         {
             auto st = db.Prepare(SQL_LATEST_RANKS);

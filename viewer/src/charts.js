@@ -144,7 +144,14 @@ const TMSCharts = (() => {
         el('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, g);
       }
       if (s.markers !== false) {
-        for (const p of pts) el('circle', { cx: sx(p.x), cy: sy(p.y), r: s.r || 4, fill: s.color, class: 'viz-dot' }, g);
+        for (const p of pts) {
+          if (s.shape === 'up') {
+            const X = sx(p.x), Y = sy(p.y);
+            el('path', { d: `M${X},${Y - 6}L${X + 6},${Y + 4.5}L${X - 6},${Y + 4.5}Z`, fill: s.color, class: 'viz-dot' }, g);
+          } else {
+            el('circle', { cx: sx(p.x), cy: sy(p.y), r: s.r || 4, fill: s.color, class: 'viz-dot' }, g);
+          }
+        }
       }
     }
     // Direct label on the last point of each series (selective, not every point)

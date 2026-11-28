@@ -25,4 +25,6 @@ interface IRaceSource {
     bool Poll(RaceSnapshot@ s, uint64 now);
     // Race time of waypoint idx (1-based) of the current run, or NULL_INT if unknown.
     int CpTime(uint idx);
+    // Debug logging only: the source's own no-respawn figures for the current run.
+    string DebugNoRespawn();
 }

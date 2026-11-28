@@ -58,6 +58,7 @@ class RunTracker {
     int endReason = END_RESET;
     int durationMs = 0;
     int finishMs = NULL_INT;
+    int noRespawnMs = NULL_INT; // finish minus the time lost to respawns (see NoRespawnMs)
     bool isPb = false;
     bool hasEnd = false;
     float endX = 0;
@@ -67,6 +68,10 @@ class RunTracker {
     int64 runActiveMs = 0;      // driving time (Grinding Stats rules) while this run was active
     float distance = 0;         // metres driven, teleports excluded
     EventBuf@ ev = EventBuf();
+    // NoRespawnMs scratch, per CP index; grown only when a run has more CPs than any before
+    array<int> nrSplit;
+    array<int> nrResp;
+    array<bool> nrHas;
 
     bool online = false;        // set on map enter; enables the ONLINE rules below
 
@@ -84,6 +89,7 @@ class RunTracker {
         maxCp = 0;
         respawns = 0;
         finishMs = NULL_INT;
+        noRespawnMs = NULL_INT;
         isPb = false;
         hasEnd = false;
         runActiveMs = 0;
@@ -173,6 +179,8 @@ class RunTracker {
             if (fin) {
                 ev.Add(EV_FINISH, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), NULL_REAL, NULL_REAL, NULL_REAL);
                 finishMs = t;
+                noRespawnMs = NoRespawnMs();
+                if (S_Debug) trace("[Stats++] no-respawn " + noRespawnMs + " (finish " + finishMs + "); MLFeed: " + src.DebugNoRespawn());
                 trackedCp = s.cpCount;
                 trackedResp = s.nbRespawns;
                 EndRun(END_FINISH, vs, now);
@@ -201,6 +209,49 @@ class RunTracker {
             if (S_Debug) trace("[Stats++] online: player stopped racing, ending run as reset");
             EndRun(END_RESET, vs, now);
         }
+    }
+
+    // No-respawn time of the buffered run (same rule as MLFeed's TimeLostToRespawns; the migration v6
+    // SQL computes the same from the stored events):
+    //   finish - SUM over CPs c with a respawn of ( (c >= 1 ? 1000 : 0) + max(0, R_c - T_c) )
+    //   R_c = largest race time of a respawn at c, T_c = split of the last 'cp' event of c (0 for c = 0).
+    // NULL_INT when the finish time or a needed split is unknown. Runs once, on the finish frame.
+    int NoRespawnMs() {
+        if (finishMs == NULL_INT) return NULL_INT;
+        int n = 0;
+        for (uint i = 0; i < ev.count; i++) {
+            if (ev.cp[i] != NULL_INT && ev.cp[i] > n) n = ev.cp[i];
+        }
+        uint len = uint(n + 1);
+        if (nrSplit.Length < len) {
+            nrSplit.Resize(len);
+            nrResp.Resize(len);
+            nrHas.Resize(len);
+        }
+        for (uint c = 0; c < len; c++) {
+            nrSplit[c] = NULL_INT;
+            nrResp[c] = NULL_INT;
+            nrHas[c] = false;
+        }
+        nrSplit[0] = 0;
+        for (uint i = 0; i < ev.count; i++) {
+            int c = ev.cp[i];
+            if (c == NULL_INT || c < 0) continue;
+            if (ev.kind[i] == EV_CP) {
+                if (c > 0) nrSplit[uint(c)] = ev.raceMs[i];
+            } else if (ev.kind[i] == EV_RESPAWN) {
+                nrHas[uint(c)] = true;
+                int r = ev.raceMs[i];
+                if (r != NULL_INT && (nrResp[uint(c)] == NULL_INT || r > nrResp[uint(c)])) nrResp[uint(c)] = r;
+            }
+        }
+        int lost = 0;
+        for (uint c = 0; c < len; c++) {
+            if (!nrHas[c]) continue;
+            if (nrResp[c] == NULL_INT || nrSplit[c] == NULL_INT) return NULL_INT;
+            lost += (c >= 1 ? 1000 : 0) + Math::Max(0, nrResp[c] - nrSplit[c]);
+        }
+        return finishMs - lost;
     }
 
     // Ends the active run (finish / reset / leave) and hands it over for writing.

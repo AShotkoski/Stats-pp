@@ -36,6 +36,7 @@ const TMSData = (() => {
       hasSessionExtra: sesCols.has('game_mode') && sesCols.has('server_name'),    // v3
       hasHidden: mapCols.has('hidden'),                                          // v4
       hasTags: tables.has('map_tags'),                                           // v4
+      hasNoRespawn: runCols.has('no_respawn_ms'),                                // v6
     };
   }
 
@@ -99,6 +100,49 @@ const TMSData = (() => {
     return [...seen.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
   }
 
+  // No-respawn time of one finished run from its events (seq order), the same rule as the plugin's
+  // RunTracker::NoRespawnMs and migration v6: finish - SUM over CPs c with a respawn of
+  // ((c >= 1 ? 1000 : 0) + max(0, R_c - T_c)); R_c = largest respawn race time at c, T_c = split of the
+  // last 'cp' event of c (0 for c = 0). null when the finish or a needed split is unknown.
+  function noRespawn(finish, events) {
+    if (finish == null) return null;
+    const split = new Map([[0, 0]]), resp = new Map();
+    for (const e of events) {
+      if (e.cp == null || e.cp < 0) continue;
+      if (e.type === 'cp') { if (e.cp > 0) split.set(e.cp, e.race_ms); }
+      else if (e.type === 'respawn') {
+        const r = resp.has(e.cp) ? resp.get(e.cp) : null;
+        resp.set(e.cp, e.race_ms != null && (r == null || e.race_ms > r) ? e.race_ms : r);
+      }
+    }
+    let lost = 0;
+    for (const [c, r] of resp) {
+      const t = split.has(c) ? split.get(c) : null;
+      if (r == null || t == null) return null;
+      lost += (c >= 1 ? 1000 : 0) + Math.max(0, r - t);
+    }
+    return finish - lost;
+  }
+
+  // run id -> no-respawn time for the finished runs of a map (stored column from v6, else computed)
+  function noRespawnByRun(db, s, uid) {
+    const out = new Map();
+    if (s.hasNoRespawn) {
+      for (const r of rows(db, `SELECT id, no_respawn_ms FROM runs WHERE map_uid = ? AND end_reason = 'finish'`, [uid])) out.set(r.id, r.no_respawn_ms);
+      return out;
+    }
+    const evs = new Map();
+    for (const e of rows(db, `SELECT e.run_id, e.type, e.cp, e.race_ms FROM events e JOIN runs r ON r.id = e.run_id
+        WHERE r.map_uid = ? AND r.end_reason = 'finish' ORDER BY e.run_id, e.seq`, [uid])) {
+      if (!evs.has(e.run_id)) evs.set(e.run_id, []);
+      evs.get(e.run_id).push(e);
+    }
+    for (const r of rows(db, `SELECT id, finish_ms FROM runs WHERE map_uid = ? AND end_reason = 'finish'`, [uid])) {
+      out.set(r.id, noRespawn(r.finish_ms, evs.get(r.id) || []));
+    }
+    return out;
+  }
+
   function mapDetail(db, s, uid) {
     const map = one(db, 'SELECT * FROM maps WHERE uid = ?', [uid]);
     if (!map) return null;
@@ -112,8 +156,14 @@ const TMSData = (() => {
         COALESCE(SUM(respawns), 0) AS respawns, COALESCE(SUM(duration_ms), 0) AS race,
         COALESCE(SUM(duration_ms > 0), 0) AS started, MIN(finish_ms) AS best, AVG(finish_ms) AS avg_finish
       FROM runs WHERE map_uid = ?`, p);
-    const finishes = rows(db, `SELECT r.id, r.finish_ms, r.is_pb, ${endedExpr(s)} AS at FROM runs r
+    const finishes = rows(db, `SELECT r.id, r.finish_ms, r.is_pb, r.respawns, ${endedExpr(s)} AS at FROM runs r
         WHERE r.map_uid = ? AND r.finish_ms IS NOT NULL ORDER BY r.id`, p);
+    const nr = noRespawnByRun(db, s, uid);
+    let bestNoRespawn = null;
+    for (const f of finishes) {
+      f.no_respawn_ms = nr.has(f.id) ? nr.get(f.id) : null;
+      if (f.no_respawn_ms != null && (!bestNoRespawn || f.no_respawn_ms < bestNoRespawn.ms)) bestNoRespawn = { ms: f.no_respawn_ms, at: f.at };
+    }
 
     // PB progression: game PB at first visit, then the running best of recorded finishes.
     const pbSteps = [];
@@ -157,9 +207,10 @@ const TMSData = (() => {
         ${s.hasRunExtra ? 'r.active_ms, r.distance,' : 'NULL AS active_ms, NULL AS distance,'}
         (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id) AS events
       FROM runs r WHERE r.map_uid = ? ORDER BY r.id DESC`, p);
+    for (const r of runs) r.no_respawn_ms = nr.has(r.id) ? nr.get(r.id) : null;
 
     const firstFinish = finishes.length ? finishes[0] : null;
-    return { map, timers, counts, finishes, pbSteps, firstFinish, ranks, resetsByCp, respawnsByCp,
+    return { map, timers, counts, finishes, pbSteps, firstFinish, bestNoRespawn, ranks, resetsByCp, respawnsByCp,
              cpTable, positions, sessions, runs };
   }
 
@@ -235,7 +286,7 @@ const TMSData = (() => {
     return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
   }
 
-  return { patchWalHeader, schema, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
+  return { patchWalHeader, schema, noRespawn, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
 })();
 
 if (typeof module !== 'undefined') module.exports = TMSData;

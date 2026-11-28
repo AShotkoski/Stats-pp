@@ -51,4 +51,15 @@ class MLFeedSource : IRaceSource {
         if (times is null || idx >= times.Length) return NULL_INT;
         return times[idx];
     }
+
+    // Debug logging only (called on a finish with debug logging on)
+    string DebugNoRespawn() {
+        if (localName.Length == 0) return "n/a";
+        const MLFeed::HookRaceStatsEventsBase_V4@ rd = MLFeed::GetRaceData_V4();
+        if (rd is null) return "n/a";
+        const MLFeed::PlayerCpInfo_V4@ p = rd.GetPlayer_V4(localName);
+        if (p is null) return "n/a";
+        return "TheoreticalRaceTime=" + p.TheoreticalRaceTime + " TimeLostToRespawns=" + p.TimeLostToRespawns
+             + " LastTheoreticalCpTime=" + p.LastTheoreticalCpTime + " LastCpTime=" + p.LastCpTime;
+    }
 }

@@ -76,6 +76,9 @@ StatVisibility S_VisRespawns = StatVisibility::OpenplanetOverlayOnly;
 StatVisibility S_VisPb = StatVisibility::OpenplanetOverlayOnly;
 
 [Setting hidden]
+StatVisibility S_VisNoResp = StatVisibility::OpenplanetOverlayOnly;
+
+[Setting hidden]
 StatVisibility S_VisFirstFinish = StatVisibility::OpenplanetOverlayOnly;
 
 [Setting hidden]
@@ -169,6 +172,8 @@ bool S_ColRespawns = false;
 [Setting hidden]
 bool S_ColBest = true;
 [Setting hidden]
+bool S_ColNoResp = false;
+[Setting hidden]
 bool S_ColAvg = false;
 [Setting hidden]
 bool S_ColRate = false;
@@ -188,3 +193,5 @@ bool S_SortAsc = false;
 bool S_ShowTotals = true;
 [Setting hidden]
 bool S_DateWithTime = true;
+[Setting hidden]
+bool S_PlotNoResp = false;  // Graphs tab: no-respawn times on the PB plot

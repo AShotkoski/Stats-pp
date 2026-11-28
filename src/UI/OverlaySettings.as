@@ -6,7 +6,7 @@ void RenderOverlaySettingsTab() {
 
 namespace OverlaySettings {
     array<string> NAMES = {"Time on map", "Driving time", "Race time", "Runs", "Finishes", "Resets",
-                           "Respawns", "PB", "First finish", "Last finish", "Avg finish", "Rank"};
+                           "Respawns", "PB", "Best no-respawn", "First finish", "Last finish", "Avg finish", "Rank"};
     array<string> btnAlways;
     array<string> btnF3;
     array<string> btnHidden;
@@ -66,10 +66,11 @@ namespace OverlaySettings {
         S_VisResets = Row(5, S_VisResets);
         S_VisRespawns = Row(6, S_VisRespawns);
         S_VisPb = Row(7, S_VisPb);
-        S_VisFirstFinish = Row(8, S_VisFirstFinish);
-        S_VisLastFinish = Row(9, S_VisLastFinish);
-        S_VisAvgFinish = Row(10, S_VisAvgFinish);
-        S_VisWorldRank = Row(11, S_VisWorldRank);
+        S_VisNoResp = Row(8, S_VisNoResp);
+        S_VisFirstFinish = Row(9, S_VisFirstFinish);
+        S_VisLastFinish = Row(10, S_VisLastFinish);
+        S_VisAvgFinish = Row(11, S_VisAvgFinish);
+        S_VisWorldRank = Row(12, S_VisWorldRank);
         UI::EndTable();
     }
 }

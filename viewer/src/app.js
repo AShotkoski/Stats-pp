@@ -2,7 +2,7 @@
 (() => {
   const D = TMSData, C = TMSCharts;
   const $ = id => document.getElementById(id);
-  const state = { SQL: null, db: null, schema: null, name: '', handle: null, loadedAt: null, revealed: false };
+  const state = { SQL: null, db: null, schema: null, name: '', handle: null, loadedAt: null, revealed: false, noRespawn: false };
 
   // ---- tiny DOM helper: strings become text nodes (never innerHTML) ----
   function h(tag, attrs, ...kids) {
@@ -353,6 +353,7 @@
       ['First finish', d.firstFinish ? race(d.firstFinish.finish_ms) : '–', d.firstFinish ? date(d.firstFinish.at) : null],
       ['Last finish', d.finishes.length ? race(d.finishes[d.finishes.length - 1].finish_ms) : '–'],
       ['Average finish', c.avg_finish ? race(c.avg_finish) : '–'],
+      ['Best no-respawn', d.bestNoRespawn ? race(d.bestNoRespawn.ms) : '–', d.bestNoRespawn ? date(d.bestNoRespawn.at) : null],
       ['Game PB at first visit', gamePb ? race(gamePb) : '–', gamePb && m.first_seen ? date(m.first_seen) : null],
     ];
     view.append(h('dl', { class: 'tiles' }, tiles.map(([k, v, s]) => h('div', null, h('dt', null, k), h('dd', null, v, s ? h('small', null, s) : null)))));
@@ -388,13 +389,32 @@
     const p = panel('PB progression');
     const steps = d.pbSteps.map(s => ({ x: s.at, y: s.ms, label: s.source === 'game' ? 'game PB at first visit' : 'PB' }));
     const fins = d.finishes.map(f => ({ x: f.at, y: f.finish_ms, label: f.is_pb ? 'finish (PB)' : 'finish' }));
+    // finishes with at least one respawn, at their no-respawn time
+    const nrs = d.finishes.filter(f => f.respawns > 0 && f.no_respawn_ms != null).map(f => ({ x: f.at, y: f.no_respawn_ms, label: 'no-respawn' }));
     if (steps.length + fins.length < 2) { p.append(h('p', { class: 'none' }, '–')); return p; }
-    p.append(legend([{ label: 'PB', color: 'var(--series-1)' }, { label: 'Finish', color: 'var(--series-2)', kind: 'dot' }]));
-    chartBox(p, box => C.timeChart(box, [
+    const keys = [{ label: 'PB', color: 'var(--series-1)' }, { label: 'Finish', color: 'var(--series-2)', kind: 'dot' }];
+    const head = h('div', { class: 'panel-tools' });
+    const legendBox = h('div');
+    const btn = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(state.noRespawn) }, 'No-respawn times');
+    btn.disabled = !nrs.length;
+    head.append(legendBox, btn);
+    p.append(head);
+    const drawLegend = () => legendBox.replaceChildren(legend(state.noRespawn && nrs.length
+      ? keys.concat([{ label: 'No-respawn', color: 'var(--series-3)', kind: 'up' }]) : keys));
+    drawLegend();
+    chartBox(p, b => C.timeChart(b, [
       { name: 'PB', color: 'var(--series-1)', points: steps, step: true, r: 4 },
       { name: 'Finish', color: 'var(--series-2)', points: fins, line: false, r: 4 },
-    ], { yFormat: v => race(v), extendTo: Math.max(...steps.concat(fins).map(q => q.x)),
-         endLabels: (s, last) => (s.name === 'PB' ? race(last.y) : '') }));
+    ].concat(state.noRespawn && nrs.length ? [{ name: 'No-respawn', color: 'var(--series-3)', points: nrs, line: false, shape: 'up' }] : []),
+    { yFormat: v => race(v), extendTo: Math.max(...steps.concat(fins).map(q => q.x)),
+      endLabels: (s, last) => (s.name === 'PB' ? race(last.y) : '') }));
+    const redraw = drawers[drawers.length - 1];
+    btn.addEventListener('click', () => {
+      state.noRespawn = !state.noRespawn;
+      btn.setAttribute('aria-pressed', String(state.noRespawn));
+      drawLegend();
+      redraw();
+    });
     p.append(dataDetails([
       { label: 'Date', get: r => date(r.at, true) }, { label: 'Time', r: true, get: r => race(r.ms) }, { label: 'Source', get: r => (r.source === 'game' ? 'Game PB at first visit' : `Run ${r.runId}`) },
     ], d.pbSteps));
@@ -497,7 +517,7 @@
   function runsBlock(d) {
     const s = h('section', { class: 'block' }, h('h2', null, 'Runs'));
     if (!d.runs.length) { s.append(h('p', { class: 'muted' }, '–')); return s; }
-    const cols = ['', 'Date', 'Ended', 'Duration', 'Finish', 'Max CP', 'Respawns', 'PB', 'Rank', 'Driving', 'Distance'];
+    const cols = ['', 'Date', 'Ended', 'Duration', 'Finish', 'No-respawn', 'Max CP', 'Respawns', 'PB', 'Rank', 'Driving', 'Distance'];
     const tbody = h('tbody');
     for (const r of d.runs) {
       const chev = h('span', { class: 'chev', 'aria-hidden': 'true' }, r.events ? '+' : '');
@@ -507,6 +527,7 @@
         h('td', null, h('span', { class: `tag ${r.end_reason}` }, r.end_reason)),
         h('td', { class: 'r' }, race(r.duration_ms)),
         h('td', { class: 'r' }, r.finish_ms ? race(r.finish_ms) : h('span', { class: 'dim' }, '–')),
+        h('td', { class: 'r' }, r.no_respawn_ms != null ? race(r.no_respawn_ms) : h('span', { class: 'dim' }, '–')),
         h('td', { class: 'r' }, r.max_cp),
         h('td', { class: 'r' }, r.respawns),
         h('td', null, r.is_pb ? h('span', { class: 'tag pb' }, 'PB') : ''),
@@ -533,7 +554,7 @@
       tr.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
     }
     s.append(h('div', { class: 'table-wrap' }, h('table', null,
-      h('thead', null, h('tr', null, cols.map((c, i) => h('th', { class: i >= 3 && i !== 7 ? 'r' : null, scope: 'col' }, c)))), tbody)));
+      h('thead', null, h('tr', null, cols.map((c, i) => h('th', { class: i >= 3 && i !== 8 ? 'r' : null, scope: 'col' }, c)))), tbody)));
     return s;
   }
 

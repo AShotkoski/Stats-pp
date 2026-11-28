@@ -5,8 +5,8 @@
 namespace StatsWindow {
     array<string> COL_HEADERS = {"Map", "Author", "Medal", "Time on map", "Driving time", "Race time", "Runs",
                                  "Finishes", "Resets", "Respawns", "Best", "Avg finish", "Finish rate",
-                                 "World rank", "First played", "Last played", "Tags"};
-    array<string> RUN_HEADERS = {"Date", "End", "Duration", "Finish", "Max CP", "Respawns", "PB", "World", "Driving", "Distance"};
+                                 "World rank", "First played", "Last played", "Tags", "Best no-respawn"};
+    array<string> RUN_HEADERS = {"Date", "End", "Duration", "Finish", "No-respawn", "Max CP", "Respawns", "PB", "World", "Driving", "Distance"};
     array<string> EVENT_HEADERS = {"Type", "CP", "Lap", "Race time", "Speed", "Front speed", "Position"};
     array<string> CP_HEADERS = {"CP", "Passed", "Best split", "Average split", "Average speed", "Best speed", "Resets", "Respawns"};
     array<string> SESSION_HEADERS = {"Date", "Mode", "Game mode", "Server", "Time on map", "Driving", "Runs", "Finishes"};
@@ -48,6 +48,7 @@ namespace StatsWindow {
     string newTag;
 
     // accent for toggle buttons that are on
+    vec4 NORESP_COLOR = vec4(0.95f, 0.55f, 0.20f, 1.0f);   // PB plot: no-respawn markers
     vec4 ON = vec4(0.16f, 0.45f, 0.82f, 1.0f);
     vec4 ON_HOVER = vec4(0.22f, 0.53f, 0.90f, 1.0f);
 
@@ -210,6 +211,7 @@ namespace StatsWindow {
         if (S_ColResets) visCols.InsertLast(COL_RESETS);
         if (S_ColRespawns) visCols.InsertLast(COL_RESPAWNS);
         if (S_ColBest) visCols.InsertLast(COL_BEST);
+        if (S_ColNoResp) visCols.InsertLast(COL_NORESP);
         if (S_ColAvg) visCols.InsertLast(COL_AVG);
         if (S_ColRate) visCols.InsertLast(COL_RATE);
         if (S_ColRank) visCols.InsertLast(COL_RANK);
@@ -556,6 +558,7 @@ namespace StatsWindow {
         if (S_ColFirst) m |= 8192;
         if (S_ColLast) m |= 16384;
         if (S_ColTags) m |= 32768;
+        if (S_ColNoResp) m |= 65536;
         return m;
     }
 
@@ -572,6 +575,7 @@ namespace StatsWindow {
         S_ColResets = UI::Checkbox("Resets", S_ColResets);
         S_ColRespawns = UI::Checkbox("Respawns", S_ColRespawns);
         S_ColBest = UI::Checkbox("Best", S_ColBest);
+        S_ColNoResp = UI::Checkbox("Best no-respawn", S_ColNoResp);
         S_ColAvg = UI::Checkbox("Average finish", S_ColAvg);
         S_ColRate = UI::Checkbox("Finish rate", S_ColRate);
         S_ColRank = UI::Checkbox("World rank", S_ColRank);
@@ -755,12 +759,20 @@ namespace StatsWindow {
 
         UI::Text("PB progression");
         if (map.pbOk) {
+            S_PlotNoResp = UI::Checkbox("No-respawn times", S_PlotNoResp);
+            bool nr = S_PlotNoResp && map.pbNoResp.xs.Length > 0;
             if (UI::Plot::BeginPlot("##statspp_pb", vec2(-1, Plots::Height(240)), Plots::FLAGS_STATIC)) {
                 Plots::SetupAxis(UI::Plot::Axis::X1, map.pbX);
-                Plots::SetupAxis(UI::Plot::Axis::Y1, map.pbY);
+                PlotAxis@ yAxis = map.pbY;
+                if (nr) @yAxis = map.pbYNoResp;
+                Plots::SetupAxis(UI::Plot::Axis::Y1, yAxis);
                 UI::Plot::PlotStairs("PB", @map.pbLine.xs, @map.pbLine.ys);
                 UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f);
                 UI::Plot::PlotScatter("Finish", @map.pbFinishes.xs, @map.pbFinishes.ys);
+                if (nr) {
+                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Up, 5.0f, NORESP_COLOR, 1.0f, NORESP_COLOR);
+                    UI::Plot::PlotScatter("No-respawn", @map.pbNoResp.xs, @map.pbNoResp.ys);
+                }
                 UI::Plot::EndPlot();
             }
         } else {

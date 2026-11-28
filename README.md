@@ -1,4 +1,4 @@
-# Stats++ (0.4.1)
+# Stats++ (0.5.0)
 
 Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
 stats into SQLite, shows a small HUD and a stats window, and comes with an offline web viewer (`viewer/`).
@@ -18,6 +18,9 @@ stats into SQLite, shows a small HUD and a stats window, and comes with an offli
   Any other run that ends without a finish after less than 20 m driven (sitting at the start, then
   resetting) is recorded with `duration_ms = 0`, so it adds no race time; its driving time and distance
   are kept.
+- **No-respawn time** of each finished run: the finish time minus the time lost to respawns, the same
+  rule as MLFeed (and the No-Respawn Timer plugin). For every CP c the run respawned at, the loss is
+  (last respawn's race time at c - split of c) + 1000 ms (0 ms before CP1); no respawn = the finish time.
 - **Events** for each run: every CP (race time, lap, speed and front speed in km/h), every respawn (CP,
   race time, position and speed just before the teleport) and the finish.
 - **Maps**: name, author, medal times, CPs per lap, laps, first/last seen, game PB at the first visit.
@@ -58,7 +61,7 @@ The outline width applies to the window outline; row lines are always 1 px (ImGu
 ## HUD rows
 
 Time on map, Driving time, Race time, Runs, Finishes, Resets, Respawns, PB (min of game PB and best
-recorded finish), First finish (with date), Last finish, Avg finish, Rank (latest position in the chosen
+recorded finish), Best no-respawn, First finish (with date), Last finish, Avg finish, Rank (latest position in the chosen
 zone and the time it belongs to). Strings are rebuilt only when a shown value or a format setting changes.
 
 ## Stats window
@@ -73,10 +76,11 @@ back to the loaded map.
   (rows, totals, tag lists, auto-follow). The reveal ends when you switch tab, close the window or
   close the overlay.
 - **Options** tab: columns (Author, Medal, Time on map, Driving time, Race time, Runs, Finishes, Resets,
-  Respawns, Best, Average finish, Finish rate, World rank, First played, Last played, Tags), totals row,
+  Respawns, Best, Best no-respawn, Average finish, Finish rate, World rank, First played, Last played, Tags), totals row,
   dates with or without time, and the performance monitor's numbers.
 - **Map** page: Hide / Unhide, tags (click a tag to remove it, a known tag to add it, or type a new one),
-  and the tabs Summary, Runs, Checkpoints, Sessions, Graphs.
+  and the tabs Summary, Runs, Checkpoints, Sessions, Graphs. Runs and Summary show the no-respawn time;
+  the PB progression graph can add each respawned finish at its no-respawn time ("No-respawn times").
 
 Hiding also works from *Plugins > Stats++ > Hide current map* without opening the window. Hidden maps
 are still tracked and the HUD is unchanged. The medal is a coloured dot for the best known time (best
@@ -92,7 +96,7 @@ render and the stats-window render with `Time::MicroStamp` (average and maximum 
 each run-end write, session save and stats-window load (total and largest single-frame chunk). The
 numbers are in the stats window, Options tab. When off, each hook pays one bool test.
 
-## Schema (v5)
+## Schema (v6)
 
 ```sql
 CREATE TABLE meta     (key TEXT PRIMARY KEY, value TEXT);          -- schema_version
@@ -107,7 +111,8 @@ CREATE TABLE runs     (id INTEGER PRIMARY KEY, session_id INT NOT NULL, map_uid 
                        started_at INT, end_reason TEXT, duration_ms INT, finish_ms INT, max_cp INT,
                        respawns INT, is_pb INT DEFAULT 0, end_x REAL, end_y REAL, end_z REAL, end_speed REAL,
                        ended_at INT,                                                       -- v2
-                       active_ms INT, distance REAL);                                      -- v3
+                       active_ms INT, distance REAL,                                       -- v3
+                       no_respawn_ms INT);                                                 -- v6
 CREATE TABLE events   (run_id INT NOT NULL, seq INT NOT NULL, type TEXT NOT NULL,  -- cp|respawn|finish
                        cp INT, lap INT, race_ms INT, speed REAL, front_speed REAL,
                        x REAL, y REAL, z REAL, extra TEXT);
@@ -121,7 +126,9 @@ Migrations: v1 -> v2 adds `runs.ended_at`, `ranks` and removes zero-length `leav
 run and session columns above (NULL for older rows) and removes idle `leave` runs written by 0.1/0.2
 (`leave`, no CP, no respawn, end speed below 5 km/h, no events); v3 -> v4 adds `maps.hidden` and
 `map_tags`, and sets `duration_ms = 0` on non-finish runs with less than 20 m driven; v4 -> v5 deletes the phantom
-`reset` rows 0.4.0 wrote after a finish (no CP, under 20 m, no events, previous run in the session a finish).
+`reset` rows 0.4.0 wrote after a finish (no CP, under 20 m, no events, previous run in the session a finish);
+v5 -> v6 adds `runs.no_respawn_ms` and fills it for every finished run from its stored events (NULL when
+a needed CP split is missing).
 
 Timestamps (`*_at`, `first_seen`, `last_seen`) are unix seconds. Times are in ms, speeds in km/h,
 distances in metres. Runs reset during the countdown have `duration_ms = 0`.
@@ -130,7 +137,8 @@ distances in metres. Runs reset during the countdown have `duration_ms = 0`.
 
 `viewer/viewer.html` is a single offline page: open it in Chrome (double-click, `file://` is fine), click
 *Open stats.db* and pick the file above. Chrome remembers the file (*Reopen stats.db*); *Refresh* re-reads
-it. The file is never written. It opens schema v1 to v5 files. Hidden maps are listed only after
+it. The file is never written. It opens schema v1 to v6 files (for files before v6 the no-respawn time is
+computed from the events with the same rule). Hidden maps are listed only after
 *Hidden maps* and a confirmation, and are left out of the overview totals and tag filters; reloading
 forgets the reveal. Tags show on map rows and pages, with filter chips on the overview.
 

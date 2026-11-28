@@ -66,5 +66,14 @@ DELETE FROM ranks WHERE run_id IN (SELECT id FROM phantom_runs);
 DELETE FROM events WHERE run_id IN (SELECT id FROM phantom_runs);
 DELETE FROM runs WHERE id IN (SELECT id FROM phantom_runs);
 DROP TABLE phantom_runs
+""",
+// v6: no-respawn time of finished runs, backfilled from the stored events (same rule as RunTracker::NoRespawnMs)
+"""
+ALTER TABLE runs ADD COLUMN no_respawn_ms INT;
+CREATE TEMP TABLE nr_cp AS SELECT e.run_id AS run_id, e.cp AS cp, MAX(e.race_ms) AS r FROM events e JOIN runs u ON u.id = e.run_id WHERE u.end_reason = 'finish' AND e.type = 'respawn' AND e.cp IS NOT NULL AND e.cp >= 0 GROUP BY e.run_id, e.cp;
+CREATE TEMP TABLE nr_lost AS SELECT n.run_id AS run_id, CASE WHEN n.cp = 0 THEN MAX(0, n.r) ELSE 1000 + MAX(0, n.r - (SELECT c.race_ms FROM events c WHERE c.run_id = n.run_id AND c.type = 'cp' AND c.cp = n.cp ORDER BY c.seq DESC LIMIT 1)) END AS lost FROM nr_cp n;
+UPDATE runs SET no_respawn_ms = finish_ms - (SELECT CASE WHEN COUNT(*) = COUNT(l.lost) THEN COALESCE(SUM(l.lost), 0) END FROM nr_lost l WHERE l.run_id = runs.id) WHERE end_reason = 'finish' AND finish_ms IS NOT NULL;
+DROP TABLE nr_cp;
+DROP TABLE nr_lost
 """
 };

@@ -23,7 +23,8 @@ const int COL_RANK = 13;
 const int COL_FIRST = 14;
 const int COL_LAST = 15;
 const int COL_TAGS = 16;
-const int NB_COLS = 17;
+const int COL_NORESP = 17;  // ids are saved (sort column): new columns go at the end
+const int NB_COLS = 18;
 
 class MapListRow {
     string uid;
@@ -92,6 +93,8 @@ class MapData {
     PlotSeries@ pbFinishes = PlotSeries();
     PlotAxis@ pbX = PlotAxis();
     PlotAxis@ pbY = PlotAxis();
+    PlotSeries@ pbNoResp = PlotSeries();    // finishes with respawns, at their no-respawn time
+    PlotAxis@ pbYNoResp = PlotAxis();       // Y axis covering pbNoResp as well
     array<RankPlot@> rankPlots;
     bool resetsOk = false;
     PlotSeries@ resets = PlotSeries();
@@ -114,15 +117,16 @@ class MapData {
 }
 
 namespace StatsData {
-    const string SQL_W_MAPS = "SELECT m.uid AS uid, COALESCE(m.name, '') AS name, COALESCE(m.author, '') AS author, COALESCE(m.author_time, -1) AS at, COALESCE(m.gold_time, -1) AS gt, COALESCE(m.silver_time, -1) AS st, COALESCE(m.bronze_time, -1) AS bt, COALESCE(m.game_pb_at_first_seen, -1) AS gpb, COALESCE(m.first_seen, 0) AS first, COALESCE(se.wall, 0) AS wall, COALESCE(se.active, 0) AS active, COALESCE(ru.runs, 0) AS runs, COALESCE(ru.fin, 0) AS fin, COALESCE(ru.rst, 0) AS rst, COALESCE(ru.resp, 0) AS resp, COALESCE(ru.race, 0) AS race, COALESCE(ru.started, 0) AS started, COALESCE(ru.best, -1) AS best, COALESCE(ru.avg, -1) AS avg, COALESCE((SELECT k.position FROM ranks k WHERE k.map_uid = m.uid AND k.zone_name = 'World' ORDER BY k.fetched_at DESC, k.rowid DESC LIMIT 1), -1) AS wr, MAX(COALESCE(m.last_seen, 0), COALESCE(se.last_end, 0), COALESCE(ru.last_run, 0)) AS last FROM maps m LEFT JOIN (SELECT map_uid, SUM(wall_ms) AS wall, SUM(active_ms) AS active, MAX(ended_at) AS last_end FROM sessions GROUP BY map_uid) se ON se.map_uid = m.uid LEFT JOIN (SELECT map_uid, COUNT(*) AS runs, SUM(end_reason = 'finish') AS fin, SUM(end_reason = 'reset') AS rst, SUM(respawns) AS resp, SUM(duration_ms) AS race, SUM(duration_ms > 0) AS started, MIN(finish_ms) AS best, CAST(AVG(finish_ms) AS INTEGER) AS avg, MAX(COALESCE(ended_at, started_at)) AS last_run FROM runs GROUP BY map_uid) ru ON ru.map_uid = m.uid WHERE m.hidden = ? ORDER BY last DESC";
+    const string SQL_W_MAPS = "SELECT m.uid AS uid, COALESCE(m.name, '') AS name, COALESCE(m.author, '') AS author, COALESCE(m.author_time, -1) AS at, COALESCE(m.gold_time, -1) AS gt, COALESCE(m.silver_time, -1) AS st, COALESCE(m.bronze_time, -1) AS bt, COALESCE(m.game_pb_at_first_seen, -1) AS gpb, COALESCE(m.first_seen, 0) AS first, COALESCE(se.wall, 0) AS wall, COALESCE(se.active, 0) AS active, COALESCE(ru.runs, 0) AS runs, COALESCE(ru.fin, 0) AS fin, COALESCE(ru.rst, 0) AS rst, COALESCE(ru.resp, 0) AS resp, COALESCE(ru.race, 0) AS race, COALESCE(ru.started, 0) AS started, COALESCE(ru.best, -1) AS best, COALESCE(ru.avg, -1) AS avg, COALESCE(ru.nr, -1) AS nr, COALESCE((SELECT k.position FROM ranks k WHERE k.map_uid = m.uid AND k.zone_name = 'World' ORDER BY k.fetched_at DESC, k.rowid DESC LIMIT 1), -1) AS wr, MAX(COALESCE(m.last_seen, 0), COALESCE(se.last_end, 0), COALESCE(ru.last_run, 0)) AS last FROM maps m LEFT JOIN (SELECT map_uid, SUM(wall_ms) AS wall, SUM(active_ms) AS active, MAX(ended_at) AS last_end FROM sessions GROUP BY map_uid) se ON se.map_uid = m.uid LEFT JOIN (SELECT map_uid, COUNT(*) AS runs, SUM(end_reason = 'finish') AS fin, SUM(end_reason = 'reset') AS rst, SUM(respawns) AS resp, SUM(duration_ms) AS race, SUM(duration_ms > 0) AS started, MIN(finish_ms) AS best, CAST(AVG(finish_ms) AS INTEGER) AS avg, MIN(no_respawn_ms) AS nr, MAX(COALESCE(ended_at, started_at)) AS last_run FROM runs GROUP BY map_uid) ru ON ru.map_uid = m.uid WHERE m.hidden = ? ORDER BY last DESC";
     const string SQL_W_TAGS = "SELECT t.map_uid AS uid, t.tag AS tag FROM map_tags t JOIN maps m ON m.uid = t.map_uid WHERE m.hidden = ? ORDER BY t.tag";
     const string SQL_W_MAP_TAGS = "SELECT tag FROM map_tags WHERE map_uid = ? ORDER BY tag";
     const string SQL_W_MAP = "SELECT COALESCE(name, '') AS name, COALESCE(author, '') AS author, COALESCE(author_time, -1) AS at, COALESCE(gold_time, -1) AS gt, COALESCE(silver_time, -1) AS st, COALESCE(bronze_time, -1) AS bt, COALESCE(game_pb_at_first_seen, -1) AS gpb, COALESCE(first_seen, 0) AS fs, hidden FROM maps WHERE uid = ?";
     const string SQL_W_MAP_TIMERS = "SELECT COALESCE(SUM(wall_ms), 0) AS wall, COALESCE(SUM(active_ms), 0) AS active FROM sessions WHERE map_uid = ?";
     const string SQL_W_MAP_COUNTS = "SELECT COUNT(*) AS runs, COALESCE(SUM(end_reason = 'finish'), 0) AS fin, COALESCE(SUM(end_reason = 'reset'), 0) AS rst, COALESCE(SUM(respawns), 0) AS resp, COALESCE(SUM(duration_ms), 0) AS race, COALESCE(SUM(duration_ms > 0), 0) AS started, COALESCE(MIN(finish_ms), -1) AS best, COALESCE(CAST(AVG(finish_ms) AS INTEGER), -1) AS avg FROM runs WHERE map_uid = ?";
-    const string SQL_W_FINISHES = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id";
+    const string SQL_W_FINISHES = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at, COALESCE(no_respawn_ms, -1) AS nr, respawns FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id";
+    const string SQL_W_BEST_NORESP = "SELECT no_respawn_ms AS nr, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND no_respawn_ms IS NOT NULL ORDER BY no_respawn_ms, id LIMIT 1";
     const string SQL_W_RANKS = "SELECT run_id, fetched_at, COALESCE(zone_name, '') AS zone, position, COALESCE(score, requested_score, -1) AS sc FROM ranks WHERE map_uid = ? ORDER BY fetched_at, rowid";
-    const string SQL_W_RUNS = "SELECT r.id AS id, r.started_at AS started_at, r.end_reason AS end_reason, r.duration_ms AS duration_ms, COALESCE(r.finish_ms, -1) AS fin, r.max_cp AS max_cp, r.respawns AS respawns, r.is_pb AS is_pb, COALESCE(r.active_ms, -1) AS act, COALESCE(r.distance, -1.0) AS dist, COALESCE((SELECT k.position FROM ranks k WHERE k.run_id = r.id ORDER BY (k.zone_name = 'World') DESC, k.fetched_at DESC, k.rowid DESC LIMIT 1), -1) AS wr FROM runs r WHERE r.map_uid = ? AND r.id < ? ORDER BY r.id DESC LIMIT 500";
+    const string SQL_W_RUNS = "SELECT r.id AS id, r.started_at AS started_at, r.end_reason AS end_reason, r.duration_ms AS duration_ms, COALESCE(r.finish_ms, -1) AS fin, COALESCE(r.no_respawn_ms, -1) AS nr, r.max_cp AS max_cp, r.respawns AS respawns, r.is_pb AS is_pb, COALESCE(r.active_ms, -1) AS act, COALESCE(r.distance, -1.0) AS dist, COALESCE((SELECT k.position FROM ranks k WHERE k.run_id = r.id ORDER BY (k.zone_name = 'World') DESC, k.fetched_at DESC, k.rowid DESC LIMIT 1), -1) AS wr FROM runs r WHERE r.map_uid = ? AND r.id < ? ORDER BY r.id DESC LIMIT 500";
     const string SQL_W_EVENTS = "SELECT type, COALESCE(cp, -1) AS cp, COALESCE(lap, -1) AS lap, COALESCE(race_ms, -1) AS race, COALESCE(speed, -1.0) AS spd, COALESCE(front_speed, -1.0) AS fspd, COALESCE(x, -9999999.0) AS x, COALESCE(y, -9999999.0) AS y, COALESCE(z, -9999999.0) AS z FROM events WHERE run_id = ? ORDER BY seq";
     const string SQL_W_CPS = "SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_fin, COUNT(*) AS n, MIN(e.race_ms) AS best, CAST(AVG(e.race_ms) AS INTEGER) AS avg, COALESCE(AVG(e.speed), -1.0) AS aspd, COALESCE(MAX(e.speed), -1.0) AS mspd FROM events e JOIN runs r ON r.id = e.run_id WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.race_ms IS NOT NULL AND e.cp IS NOT NULL GROUP BY e.cp ORDER BY e.cp";
     const string SQL_W_RESETS_BY_CP = "SELECT max_cp AS cp, COUNT(*) AS n FROM runs WHERE map_uid = ? AND end_reason = 'reset' GROUP BY max_cp ORDER BY max_cp";
@@ -247,6 +251,9 @@ namespace StatsData {
                     r.cells[COL_BEST] = Fmt::Race(best);
                     r.keys[COL_AVG] = avg > 0 ? avg : NO_VALUE;
                     r.cells[COL_AVG] = Fmt::Race(avg);
+                    int64 nr = st.GetColumnInt64("nr");
+                    r.keys[COL_NORESP] = nr > 0 ? nr : NO_VALUE;
+                    r.cells[COL_NORESP] = Fmt::Race(nr);
                     r.keys[COL_RATE] = started > 0 ? fin * 1000 / started : int64(-1);
                     r.cells[COL_RATE] = Fmt::Percent(fin, started);
                     r.keys[COL_RANK] = wr > 0 ? wr : NO_VALUE;
@@ -390,12 +397,24 @@ namespace StatsData {
             // finishes: first / last and the PB progression
             array<int64> finMs;
             array<int64> finAt;
+            array<int64> finNr;     // no-respawn time, -1 when the run had no respawn or it is unknown
             {
                 auto st = Db::db.Prepare(SQL_W_FINISHES);
                 st.Bind(1, uid);
                 while (st.NextRow()) {
                     finMs.InsertLast(st.GetColumnInt64("finish_ms"));
                     finAt.InsertLast(st.GetColumnInt64("at"));
+                    int64 nr = st.GetColumnInt64("nr");
+                    finNr.InsertLast(st.GetColumnInt64("respawns") > 0 && nr > 0 ? nr : int64(-1));
+                }
+            }
+            int64 bestNr = -1, bestNrAt = 0;
+            {
+                auto st = Db::db.Prepare(SQL_W_BEST_NORESP);
+                st.Bind(1, uid);
+                if (st.NextRow()) {
+                    bestNr = st.GetColumnInt64("nr");
+                    bestNrAt = st.GetColumnInt64("at");
                 }
             }
             int64 best = bestRec;
@@ -411,6 +430,7 @@ namespace StatsData {
             d.Sum("Respawns", Fmt::Count(resp));
             int tier = MedalTier(best, at, gt, stm, bt);
             d.Sum("PB", Fmt::Race(best) + (tier > 0 ? "  " + MedalIcon(tier) + " " + MedalName(tier) : ""));
+            d.Sum("Best no-respawn", bestNr > 0 ? Fmt::Race(bestNr) + "  " + Fmt::Date(bestNrAt) : "-");
             d.Sum("Author", Fmt::Race(at));
             d.Sum("Gold", Fmt::Race(gt));
             d.Sum("Silver", Fmt::Race(stm));
@@ -428,6 +448,8 @@ namespace StatsData {
                 int64 tmin = 0, tmax = 0;
                 bool any = false;
                 double ymin = 0, ymax = 0;
+                double nrMin = 0;
+                bool anyNr = false;
                 if (gpb > 0 && firstSeen > 0) {
                     runBest = gpb;
                     t0 = firstSeen; tmin = firstSeen; tmax = firstSeen; any = true;
@@ -444,6 +466,12 @@ namespace StatsData {
                     float x = float(finAt[i] - t0);
                     d.pbFinishes.xs.InsertLast(x);
                     d.pbFinishes.ys.InsertLast(float(finMs[i]));
+                    if (finNr[i] > 0) {
+                        d.pbNoResp.xs.InsertLast(x);
+                        d.pbNoResp.ys.InsertLast(float(finNr[i]));
+                        if (!anyNr || double(finNr[i]) < nrMin) nrMin = double(finNr[i]);
+                        anyNr = true;
+                    }
                     if (runBest < 0 || finMs[i] < runBest) {
                         runBest = finMs[i];
                         d.pbLine.xs.InsertLast(x);
@@ -464,6 +492,8 @@ namespace StatsData {
                 if (d.pbOk) {
                     Ticks::Date(t0, tmin, tmax, d.pbX);
                     Ticks::Race(ymin, ymax, d.pbY);
+                    // no-respawn times are never above their finish, so only the minimum can grow the axis
+                    Ticks::Race(anyNr && nrMin < ymin ? nrMin : ymin, ymax, d.pbYNoResp);
                 }
             }
             PerfYield();
@@ -541,6 +571,7 @@ namespace StatsData {
                     r.c.InsertLast(st.GetColumnString("end_reason"));
                     r.c.InsertLast(Fmt::Race(st.GetColumnInt64("duration_ms")));
                     r.c.InsertLast(Fmt::Race(st.GetColumnInt64("fin")));
+                    r.c.InsertLast(Fmt::Race(st.GetColumnInt64("nr")));
                     r.c.InsertLast(Fmt::Count(st.GetColumnInt64("max_cp")));
                     r.c.InsertLast(Fmt::Count(st.GetColumnInt64("respawns")));
                     r.c.InsertLast(st.GetColumnInt64("is_pb") != 0 ? "PB" : "");

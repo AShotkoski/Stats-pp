@@ -56,6 +56,7 @@ class MapHistory {
     int64 firstFinishAt = 0;
     string firstFinishDate;
     int64 lastFinishMs = -1;
+    int64 bestNoRespMs = -1;    // best no-respawn time (-1 = none)
     array<int64> zonePos;       // latest known position per zone
     array<int64> zoneScore;     // the time that position belongs to
     uint rankNonce = 0;         // bumped on every rank update (overlay change detection)
@@ -66,6 +67,7 @@ class MapHistory {
         finCount = 0; finSum = 0;
         firstFinishMs = -1; firstFinishAt = 0; firstFinishDate = "";
         lastFinishMs = -1;
+        bestNoRespMs = -1;
         zonePos.Resize(NB_ZONES);
         zoneScore.Resize(NB_ZONES);
         for (uint i = 0; i < NB_ZONES; i++) { zonePos[i] = -1; zoneScore[i] = -1; }
@@ -246,6 +248,7 @@ class MapSession {
             hist.finCount++;
             hist.finSum += r.finishMs;
             hist.lastFinishMs = r.finishMs;
+            if (r.noRespawnMs != NULL_INT && (hist.bestNoRespMs < 0 || int64(r.noRespawnMs) < hist.bestNoRespMs)) hist.bestNoRespMs = r.noRespawnMs;
             if (hist.firstFinishMs < 0) {
                 hist.firstFinishMs = r.finishMs;
                 hist.firstFinishAt = r.endedAt;
