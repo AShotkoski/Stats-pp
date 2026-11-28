@@ -86,7 +86,7 @@ class MapHistory {
     // The ended run's path replaces the stored one: finished beats unfinished, then the lower finish
     // time; among unfinished runs the higher CP, then the longer distance. Unfinished runs need 50 m.
     bool PathBeats(RunTracker@ r) {
-        if (!r.pathFromStart || r.path.count < 2) return false;
+        if (!S_RecordPath || !r.pathFromStart || r.path.count < 2) return false;
         bool fin = r.endReason == END_FINISH && r.finishMs != NULL_INT;
         if (!fin && r.distance < 50.0f) return false;
         if (!hasPath) return true;

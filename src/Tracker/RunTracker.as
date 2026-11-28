@@ -112,8 +112,13 @@ class RunTracker {
 
     // Per frame, O(1), after Step. Points are stored only while the run's clock runs: the new StartTime
     // can arrive before the teleport back to the start, so the countdown frames would otherwise store
-    // the previous run's last position as the first point.
+    // the previous run's last position as the first point. Setting off: a run that misses any frame is
+    // never stored (BeginRun sets pathFromStart again).
     void FeedPath(VehicleSampler@ vs) {
+        if (!S_RecordPath) {
+            pathFromStart = false;
+            return;
+        }
         path.Feed(vs, runActive && lastRaceTime > 0);
     }
 

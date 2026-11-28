@@ -33,6 +33,9 @@ bool S_TrackOnline = true;
 [Setting category="General" name="Hide new maps automatically" description="Maps seen for the first time start hidden in the stats window and the viewer. Tracking and the HUD are not affected."]
 bool S_HideNewMaps = false;
 
+[Setting category="General" name="Record driven line" description="Record the car's path during each run and keep the best run's path per map for the positions graph. Off: no path work while driving; stored lines are still shown."]
+bool S_RecordPath = true;
+
 [Setting category="General" name="Hide HUD when the game UI is hidden"]
 bool S_HideWithGameUI = true;
 
@@ -195,3 +198,5 @@ bool S_ShowTotals = true;
 bool S_DateWithTime = true;
 [Setting hidden]
 bool S_PlotNoResp = false;  // Graphs tab: no-respawn times on the PB plot
+[Setting hidden]
+int S_PlotXMode = 0;        // Graphs tab: x axis of the PB and rank plots (XMODE_*)

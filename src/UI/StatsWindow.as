@@ -47,6 +47,19 @@ namespace StatsWindow {
     // editing
     string newTag;
 
+    // graphs: x axis names (XMODE_*) and the positions view in degrees, kept across reloads of one map
+    array<string> XMODE_NAMES = {"Date", "Run #", "Finish #"};
+    const float DRAG_DEG_PER_PX = 0.5f;
+    string posViewUid;
+    float posYaw = 0;
+    float posPitch = 90;
+    bool posDrag = false;
+    float posYaw0 = 0;
+    float posPitch0 = 90;
+    bool posHovered = false;    // previous frame
+    float posPlotW = 0;         // plot area in pixels, previous frame
+    float posPlotH = 0;
+
     // accent for toggle buttons that are on
     vec4 NORESP_COLOR = vec4(0.95f, 0.55f, 0.20f, 1.0f);   // PB plot: no-respawn markers
     vec4 PATH_COLOR = vec4(0.62f, 0.66f, 0.72f, 0.55f);    // positions plot: driven line
@@ -54,6 +67,7 @@ namespace StatsWindow {
     vec4 START_COLOR = vec4(0.25f, 0.75f, 0.52f, 1.0f);    // positions plot: start
     vec4 RESET_COLOR = vec4(0.200f, 0.549f, 0.929f, 1.0f); // positions plot: resets (viewer --series-1 #338ced)
     vec4 RESPAWN_COLOR = vec4(0.906f, 0.400f, 0.141f, 1.0f); // positions plot: respawns (viewer --series-2 #e76624)
+    vec4 GRID_COLOR = vec4(0.55f, 0.60f, 0.66f, 0.22f);     // positions plot: ground grid
     vec4 ON = vec4(0.16f, 0.45f, 0.82f, 1.0f);
     vec4 ON_HOVER = vec4(0.22f, 0.53f, 0.90f, 1.0f);
 
@@ -95,6 +109,13 @@ namespace StatsWindow {
         if (d.hidden && !revealed) {
             GoToList(TAB_MAPS);
             return;
+        }
+        // another map: back to the top view (the load projected it so)
+        if (d.uid != posViewUid) {
+            posViewUid = d.uid;
+            posYaw = 0;
+            posPitch = 90;
+            posDrag = false;
         }
         // keep the selected run across reloads
         if (map !is null && map.uid == d.uid && map.selRun >= 0 && uint(map.selRun) < map.runIds.Length) {
@@ -759,24 +780,50 @@ namespace StatsWindow {
         }
     }
 
+    uint XMode() {
+        return S_PlotXMode >= 0 && S_PlotXMode < int(NB_XMODES) ? uint(S_PlotXMode) : XMODE_DATE;
+    }
+
     void DrawGraphs() {
         int single = Plots::FLAGS_STATIC | UI::Plot::PlotFlags::NoLegend;
+
+        // x axis of the PB and rank plots
+        uint xm = XMode();
+        UI::SetNextItemWidth(140);
+        if (UI::BeginCombo("X axis", XMODE_NAMES[xm])) {
+            for (uint i = 0; i < NB_XMODES; i++) {
+                if (UI::Selectable(XMODE_NAMES[i], i == xm)) S_PlotXMode = int(i);
+            }
+            UI::EndCombo();
+        }
+        xm = XMode();
 
         UI::Text("PB progression");
         if (map.pbOk) {
             S_PlotNoResp = UI::Checkbox("No-respawn times", S_PlotNoResp);
-            bool nr = S_PlotNoResp && map.pbNoResp.xs.Length > 0;
+            bool nr = S_PlotNoResp && map.pbNoResp.tips.Length > 0;
             if (UI::Plot::BeginPlot("##statspp_pb", vec2(-1, Plots::Height(240)), Plots::FLAGS_STATIC)) {
-                Plots::SetupAxis(UI::Plot::Axis::X1, map.pbX);
+                PlotAxis@ xAxis = map.pbX.m[xm];
+                Plots::SetupAxis(UI::Plot::Axis::X1, xAxis);
                 PlotAxis@ yAxis = map.pbY;
                 if (nr) @yAxis = map.pbYNoResp;
                 Plots::SetupAxis(UI::Plot::Axis::Y1, yAxis);
-                UI::Plot::PlotStairs("PB", @map.pbLine.xs, @map.pbLine.ys);
+                PlotSeries@ line = map.pbLine.m[xm];
+                PlotSeries@ fins = map.pbFinishes.m[xm];
+                PlotSeries@ nrs = map.pbNoResp.m[xm];
+                UI::Plot::PlotStairs("PB", @line.xs, @line.ys);
                 UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f);
-                UI::Plot::PlotScatter("Finish", @map.pbFinishes.xs, @map.pbFinishes.ys);
+                UI::Plot::PlotScatter("Finish", @fins.xs, @fins.ys);
                 if (nr) {
                     UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Up, 5.0f, NORESP_COLOR, 1.0f, NORESP_COLOR);
-                    UI::Plot::PlotScatter("No-respawn", @map.pbNoResp.xs, @map.pbNoResp.ys);
+                    UI::Plot::PlotScatter("No-respawn", @nrs.xs, @nrs.ys);
+                }
+                if (Plots::BeginHover(xAxis, yAxis)) {
+                    int i = Plots::Nearest(fins);
+                    float di = Plots::bestD2;
+                    int j = nr ? Plots::Nearest(nrs) : -1;
+                    if (j >= 0 && (i < 0 || Plots::bestD2 < di)) Plots::Tooltip(map.pbNoResp.tips[uint(j)]);
+                    else if (i >= 0) Plots::Tooltip(map.pbFinishes.tips[uint(i)]);
                 }
                 UI::Plot::EndPlot();
             }
@@ -791,10 +838,16 @@ namespace StatsWindow {
             UI::Text(p.zone);
             UI::PushID(int(i));
             if (UI::Plot::BeginPlot("##statspp_rank", vec2(-1, Plots::Height(150)), single)) {
-                Plots::SetupAxis(UI::Plot::Axis::X1, p.x);
+                PlotAxis@ xAxis = p.x.m[xm];
+                PlotSeries@ s = p.s.m[xm];
+                Plots::SetupAxis(UI::Plot::Axis::X1, xAxis);
                 Plots::SetupAxis(UI::Plot::Axis::Y1, p.y, UI::Plot::AxisFlags::Invert);
                 UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f);
-                UI::Plot::PlotLine("Position", @p.s.xs, @p.s.ys);
+                UI::Plot::PlotLine("Position", @s.xs, @s.ys);
+                if (Plots::BeginHover(xAxis, p.y)) {
+                    int k = Plots::Nearest(s);
+                    if (k >= 0) Plots::Tooltip(p.s.tips[uint(k)]);
+                }
                 UI::Plot::EndPlot();
             }
             UI::PopID();
@@ -806,6 +859,10 @@ namespace StatsWindow {
                 Plots::SetupAxis(UI::Plot::Axis::X1, map.resetsX);
                 Plots::SetupAxis(UI::Plot::Axis::Y1, map.resetsY);
                 UI::Plot::PlotBars("Resets", @map.resets.xs, @map.resets.ys, 0.6);
+                if (Plots::BeginHover(map.resetsX, map.resetsY)) {
+                    int k = Plots::BarAt(map.resets.xs.Length, 0.6f);
+                    if (k >= 0) Plots::Tooltip(map.resetsTips[uint(k)]);
+                }
                 UI::Plot::EndPlot();
             }
         } else {
@@ -818,6 +875,10 @@ namespace StatsWindow {
                 Plots::SetupAxis(UI::Plot::Axis::X1, map.respawnsX);
                 Plots::SetupAxis(UI::Plot::Axis::Y1, map.respawnsY);
                 UI::Plot::PlotBars("Respawns", @map.respawns.xs, @map.respawns.ys, 0.6);
+                if (Plots::BeginHover(map.respawnsX, map.respawnsY)) {
+                    int k = Plots::BarAt(map.respawns.xs.Length, 0.6f);
+                    if (k >= 0) Plots::Tooltip(map.respawnsTips[uint(k)]);
+                }
                 UI::Plot::EndPlot();
             }
         } else {
@@ -827,36 +888,118 @@ namespace StatsWindow {
         UI::Text("Reset and respawn positions");
         if (map.posCaption.Length > 0) UI::TextDisabled(map.posCaption);
         if (map.posOk) {
-            int flags = Plots::FLAGS_STATIC | UI::Plot::PlotFlags::Equal;
-            if (UI::Plot::BeginPlot("##statspp_positions", vec2(-1, Plots::Height(360)), flags)) {
-                Plots::SetupAxis(UI::Plot::Axis::X1, map.posX);
-                // z grows downwards, as in the viewer
-                Plots::SetupAxis(UI::Plot::Axis::Y1, map.posY, UI::Plot::AxisFlags::Invert);
-                // one label for every segment: one legend entry and colour
-                for (uint i = 0; i < map.posPath.Length; i++) {
-                    UI::Plot::SetNextLineStyle(PATH_COLOR, 1.5f);
-                    UI::Plot::PlotLine("Driven line", @map.posPath[i].xs, @map.posPath[i].ys);
-                }
-                if (map.posCps.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Square, 4.0f, CP_COLOR, 1.0f, CP_COLOR);
-                    UI::Plot::PlotScatter("CP", @map.posCps.xs, @map.posCps.ys);
-                }
-                if (map.posStart.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Up, 6.0f, START_COLOR, 1.0f, START_COLOR);
-                    UI::Plot::PlotScatter("Start", @map.posStart.xs, @map.posStart.ys);
-                }
-                if (map.posResets.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f, RESET_COLOR, 1.0f, RESET_COLOR);
-                    UI::Plot::PlotScatter("Reset", @map.posResets.xs, @map.posResets.ys);
-                }
-                if (map.posRespawns.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Diamond, 5.0f, RESPAWN_COLOR, 1.0f, RESPAWN_COLOR);
-                    UI::Plot::PlotScatter("Respawn", @map.posRespawns.xs, @map.posRespawns.ys);
-                }
-                UI::Plot::EndPlot();
+            if (UI::Button("Top view")) {
+                posYaw = 0;
+                posPitch = 90;
+                posDrag = false;
             }
+            DrawPositions();
         } else {
             UI::Text("-");
         }
+    }
+
+    // 3D positions: our own orthographic projection (StatsData::Project), no tick labels. Left-drag rotates
+    // (yaw from horizontal, pitch from vertical movement since the drag started); the arrays are re-projected
+    // only when the view changed. The limits fit the projected bounds at equal scale, computed here (O(1))
+    // from the plot's pixel size of the previous frame: ImPlot's Equal cannot adjust range-locked axes.
+    void DrawPositions() {
+        // rotation first, with the previous frame's hover, so points and limits match this frame
+        if (posHovered && UI::IsMouseClicked(UI::MouseButton::Left)) {
+            posDrag = true;
+            posYaw0 = posYaw;
+            posPitch0 = posPitch;
+        }
+        if (posDrag) {
+            if (!UI::IsMouseDown(UI::MouseButton::Left)) {
+                posDrag = false;
+            } else {
+                vec2 dd = UI::GetMouseDragDelta(UI::MouseButton::Left, 0.0f);
+                posYaw = posYaw0 + dd.x * DRAG_DEG_PER_PX;
+                posPitch = Math::Clamp(posPitch0 - dd.y * DRAG_DEG_PER_PX, 0.0f, 90.0f);
+            }
+        }
+        if (posYaw != map.projYaw || posPitch != map.projPitch) StatsData::Project(map, posYaw, posPitch);
+
+        // units per pixel: the projected spans (at least 64 m) fit in the plot, plus a margin
+        float w = posPlotW;
+        float h = posPlotH;
+        if (w < 8.0f || h < 8.0f) {
+            w = 16.0f;  // first frame or collapsed plot: assume 16:9
+            h = 9.0f;
+        }
+        ProjBounds@ pb = map.projB;
+        float wx = Math::Max(pb.x1 - pb.x0, 64.0f);
+        float wy = Math::Max(pb.y1 - pb.y0, 64.0f);
+        float u = Math::Max(wx / w, wy / h) * 1.06f;
+        double cx = (pb.x0 + pb.x1) / 2;
+        double cy = (pb.y0 + pb.y1) / 2;
+        double xlo = cx - u * w / 2;
+        double xhi = cx + u * w / 2;
+        double ylo = cy - u * h / 2;
+        double yhi = cy + u * h / 2;
+
+        if (!UI::Plot::BeginPlot("##statspp_positions", vec2(-1, Plots::Height(360)), Plots::FLAGS_STATIC)) {
+            posHovered = false;
+            return;
+        }
+        int axf = Plots::AXIS_FIXED | UI::Plot::AxisFlags::NoDecorations;
+        UI::Plot::SetupAxis(UI::Plot::Axis::X1, "", axf);
+        UI::Plot::SetupAxisLimits(UI::Plot::Axis::X1, xlo, xhi, UI::Plot::Cond::Always);
+        // screen y grows downwards (top view: z down, as in the viewer)
+        UI::Plot::SetupAxis(UI::Plot::Axis::Y1, "", axf | UI::Plot::AxisFlags::Invert);
+        UI::Plot::SetupAxisLimits(UI::Plot::Axis::Y1, ylo, yhi, UI::Plot::Cond::Always);
+        vec2 size = UI::Plot::GetPlotSize();
+        posPlotW = size.x;
+        posPlotH = size.y;
+        bool hov = Plots::BeginHover(xlo, xhi, ylo, yhi);
+        posHovered = hov;
+
+        UI::Plot::SetNextLineStyle(GRID_COLOR, 1.0f);
+        UI::Plot::PlotLine("##grid", @map.posGridX.p.xs, @map.posGridX.p.ys);
+        UI::Plot::SetNextLineStyle(GRID_COLOR, 1.0f);
+        UI::Plot::PlotLine("##grid", @map.posGridZ.p.xs, @map.posGridZ.p.ys);
+        // one label for every segment: one legend entry and colour
+        for (uint i = 0; i < map.posPath.Length; i++) {
+            UI::Plot::SetNextLineStyle(PATH_COLOR, 1.5f);
+            UI::Plot::PlotLine("Driven line", @map.posPath[i].p.xs, @map.posPath[i].p.ys);
+        }
+        if (map.posCps.x.Length > 0) {
+            UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Square, 4.0f, CP_COLOR, 1.0f, CP_COLOR);
+            UI::Plot::PlotScatter("CP", @map.posCps.p.xs, @map.posCps.p.ys);
+        }
+        if (map.posStart.x.Length > 0) {
+            UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Up, 6.0f, START_COLOR, 1.0f, START_COLOR);
+            UI::Plot::PlotScatter("Start", @map.posStart.p.xs, @map.posStart.p.ys);
+        }
+        if (map.posResets.x.Length > 0) {
+            UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f, RESET_COLOR, 1.0f, RESET_COLOR);
+            UI::Plot::PlotScatter("Reset", @map.posResets.p.xs, @map.posResets.p.ys);
+        }
+        if (map.posRespawns.x.Length > 0) {
+            UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Diamond, 5.0f, RESPAWN_COLOR, 1.0f, RESPAWN_COLOR);
+            UI::Plot::PlotScatter("Respawn", @map.posRespawns.p.xs, @map.posRespawns.p.ys);
+        }
+
+        if (hov && !posDrag) {
+            // nearest of the dots, CP markers and start (later series win ties)
+            PosSeries@ best = null;
+            int bi = -1;
+            float bd = 0;
+            for (uint k = 0; k < 4; k++) {
+                PosSeries@ s = map.posRespawns;
+                if (k == 0) @s = map.posCps;
+                else if (k == 1) @s = map.posStart;
+                else if (k == 2) @s = map.posResets;
+                int i = Plots::Nearest(s.p);
+                if (i >= 0 && (bi < 0 || Plots::bestD2 <= bd)) {
+                    @best = s;
+                    bi = i;
+                    bd = Plots::bestD2;
+                }
+            }
+            if (best !is null) Plots::Tooltip(best.tips[uint(bi)]);
+        }
+        UI::Plot::EndPlot();
     }
 }

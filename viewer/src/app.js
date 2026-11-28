@@ -2,7 +2,7 @@
 (() => {
   const D = TMSData, C = TMSCharts;
   const $ = id => document.getElementById(id);
-  const state = { SQL: null, db: null, schema: null, name: '', handle: null, loadedAt: null, revealed: false, noRespawn: false };
+  const state = { SQL: null, db: null, schema: null, name: '', handle: null, loadedAt: null, revealed: false, noRespawn: false, xMode: 'date' };
 
   // ---- tiny DOM helper: strings become text nodes (never innerHTML) ----
   function h(tag, attrs, ...kids) {
@@ -197,6 +197,8 @@
     return box;
   }
   function flushCharts() { for (const d of drawers) d(); }
+  const X_MODES = [['date', 'Date'], ['run', 'Run #'], ['finish', 'Finish #']];
+  const xCharts = [];   // drawers of the charts that follow state.xMode
   let resizeT;
   window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(flushCharts, 150); });
 
@@ -358,6 +360,12 @@
     ];
     view.append(h('dl', { class: 'tiles' }, tiles.map(([k, v, s]) => h('div', null, h('dt', null, k), h('dd', null, v, s ? h('small', null, s) : null)))));
 
+    // x axis of the PB and rank charts: redraws only those
+    xCharts.length = 0;
+    const xSel = h('select', { class: 'select', 'aria-label': 'X axis' },
+      X_MODES.map(([v, l]) => h('option', { value: v, selected: state.xMode === v }, l)));
+    xSel.addEventListener('change', () => { state.xMode = xSel.value; for (const f of xCharts) f(); });
+    view.append(h('div', { class: 'charts-tools' }, h('label', null, 'X axis', xSel)));
     const charts = h('div', { class: 'charts' });
     view.append(charts);
     charts.append(pbPanel(d), rankPanel(d), resetsPanel(d), respawnsPanel(d), positionsPanel(d));
@@ -385,30 +393,41 @@
     return box;
   }
 
+  // x of a time-plot point for the chosen x axis (state.xMode), and the chart options it needs
+  const xOf = (at, runNo, finNo) => (state.xMode === 'run' ? runNo : state.xMode === 'finish' ? finNo : at);
+  const xOpts = () => (state.xMode === 'date' ? {}
+    : { xNumeric: true, xTitle: v => `${state.xMode === 'run' ? 'Run' : 'Finish'} ${v}` });
+  const ordLabel = (runNo, finNo) => `Run ${runNo ?? '–'}${finNo ? ` · Finish ${finNo}` : ''}`;
+
   function pbPanel(d) {
     const p = panel('PB progression');
-    const steps = d.pbSteps.map(s => ({ x: s.at, y: s.ms, label: s.source === 'game' ? 'game PB at first visit' : 'PB' }));
-    const fins = d.finishes.map(f => ({ x: f.at, y: f.finish_ms, label: f.is_pb ? 'finish (PB)' : 'finish' }));
     // finishes with at least one respawn, at their no-respawn time
-    const nrs = d.finishes.filter(f => f.respawns > 0 && f.no_respawn_ms != null).map(f => ({ x: f.at, y: f.no_respawn_ms, label: 'no-respawn' }));
-    if (steps.length + fins.length < 2) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    const nrFins = d.finishes.filter(f => f.respawns > 0 && f.no_respawn_ms != null);
+    if (d.pbSteps.length + d.finishes.length < 2) { p.append(h('p', { class: 'none' }, '–')); return p; }
     const keys = [{ label: 'PB', color: 'var(--series-1)' }, { label: 'Finish', color: 'var(--series-2)', kind: 'dot' }];
     const head = h('div', { class: 'panel-tools' });
     const legendBox = h('div');
     const btn = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(state.noRespawn) }, 'No-respawn times');
-    btn.disabled = !nrs.length;
+    btn.disabled = !nrFins.length;
     head.append(legendBox, btn);
     p.append(head);
-    const drawLegend = () => legendBox.replaceChildren(legend(state.noRespawn && nrs.length
+    const drawLegend = () => legendBox.replaceChildren(legend(state.noRespawn && nrFins.length
       ? keys.concat([{ label: 'No-respawn', color: 'var(--series-3)', kind: 'up' }]) : keys));
     drawLegend();
-    chartBox(p, b => C.timeChart(b, [
-      { name: 'PB', color: 'var(--series-1)', points: steps, step: true, r: 4 },
-      { name: 'Finish', color: 'var(--series-2)', points: fins, line: false, r: 4 },
-    ].concat(state.noRespawn && nrs.length ? [{ name: 'No-respawn', color: 'var(--series-3)', points: nrs, line: false, shape: 'up' }] : []),
-    { yFormat: v => race(v), extendTo: Math.max(...steps.concat(fins).map(q => q.x)),
-      endLabels: (s, last) => (s.name === 'PB' ? race(last.y) : '') }));
+    chartBox(p, b => {
+      const steps = d.pbSteps.map(s => ({ x: xOf(s.at, s.runNo, s.finNo), y: s.ms, label: s.source === 'game' ? 'game PB at first visit' : 'PB' }));
+      const fins = d.finishes.map(f => ({ x: xOf(f.at, f.run_no, f.fin_no), y: f.finish_ms, label: `${f.is_pb ? 'PB · ' : ''}${ordLabel(f.run_no, f.fin_no)}` }));
+      const nrs = nrFins.map(f => ({ x: xOf(f.at, f.run_no, f.fin_no), y: f.no_respawn_ms, label: `no-respawn · ${ordLabel(f.run_no, f.fin_no)}` }));
+      // the PB line runs to the last finish (date, finish #) or the last run (run #)
+      const extendTo = state.xMode === 'run' ? d.nRuns : state.xMode === 'finish' ? d.nFinishes : Math.max(...steps.concat(fins).map(q => q.x));
+      C.timeChart(b, [
+        { name: 'PB', color: 'var(--series-1)', points: steps, step: true, r: 4 },
+        { name: 'Finish', color: 'var(--series-2)', points: fins, line: false, r: 4 },
+      ].concat(state.noRespawn && nrs.length ? [{ name: 'No-respawn', color: 'var(--series-3)', points: nrs, line: false, shape: 'up' }] : []),
+      { yFormat: v => race(v), extendTo, endLabels: (s, last) => (s.name === 'PB' ? race(last.y) : ''), ...xOpts() });
+    });
     const redraw = drawers[drawers.length - 1];
+    xCharts.push(redraw);
     btn.addEventListener('click', () => {
       state.noRespawn = !state.noRespawn;
       btn.setAttribute('aria-pressed', String(state.noRespawn));
@@ -416,7 +435,8 @@
       redraw();
     });
     p.append(dataDetails([
-      { label: 'Date', get: r => date(r.at, true) }, { label: 'Time', r: true, get: r => race(r.ms) }, { label: 'Source', get: r => (r.source === 'game' ? 'Game PB at first visit' : `Run ${r.runId}`) },
+      { label: 'Date', get: r => date(r.at, true) }, { label: 'Time', r: true, get: r => race(r.ms) },
+      { label: 'Source', get: r => (r.source === 'game' ? 'Game PB at first visit' : ordLabel(r.runNo, r.finNo)) },
     ], d.pbSteps));
     return p;
   }
@@ -429,16 +449,22 @@
     zones.sort((a, b) => (a === 'World' ? -1 : b === 'World' ? 1 : 0));
     // zones differ by orders of magnitude, so one small chart per zone, each on its own scale
     for (const z of zones.slice(0, 4)) {
-      const pts = d.ranks.filter(r => r.zone_name === z).map(r => ({ x: r.fetched_at, y: r.position, label: r.length > 0 ? `${z || 'Zone'} / ${count(r.length)}` : (z || 'Zone') }));
+      const rows = d.ranks.filter(r => r.zone_name === z);
       p.append(h('h3', { class: 'mini-title' }, z || 'Zone'));
-      if (pts.length < 2) { p.append(h('p', { class: 'none' }, pts.length ? `#${count(pts[0].y)}` : '–')); continue; }
-      chartBox(p, box => C.timeChart(box, [{ name: z, color: 'var(--series-1)', points: pts, r: 3 }],
-        { height: 130, invert: true, floor: 1, yFormat: v => `#${Math.round(v).toLocaleString()}`, endLabels: (s, last) => `#${last.y.toLocaleString()}` }));
+      if (rows.length < 2) { p.append(h('p', { class: 'none' }, rows.length ? `#${count(rows[0].position)}` : '–')); continue; }
+      chartBox(p, box => {
+        const pts = rows.map(r => ({ x: xOf(r.fetched_at, r.run_no, r.fin_no), y: r.position,
+          label: `${z || 'Zone'}${r.length > 0 ? ` / ${count(r.length)}` : ''} · ${ordLabel(r.run_no, r.fin_no)}` }));
+        C.timeChart(box, [{ name: z, color: 'var(--series-1)', points: pts, r: 3 }],
+          { height: 130, invert: true, floor: 1, yFormat: v => `#${Math.round(v).toLocaleString()}`, endLabels: (s, last) => `#${last.y.toLocaleString()}`, ...xOpts() });
+      });
+      xCharts.push(drawers[drawers.length - 1]);
     }
     p.append(dataDetails([
       { label: 'Fetched', get: r => date(r.fetched_at, true) }, { label: 'Zone', get: r => r.zone_name },
       { label: 'Position', r: true, get: r => (r.length > 0 ? `${count(r.position)} / ${count(r.length)}` : count(r.position)) },
       { label: 'Asked for', r: true, get: r => race(r.requested_score) }, { label: 'Answered for', r: true, get: r => (r.score ? race(r.score) : '–') },
+      { label: 'Run', r: true, get: r => r.run_no ?? '–' },
     ], d.ranks.slice().reverse()));
     return p;
   }
@@ -471,7 +497,7 @@
     if (!d.positions.length && !path) { p.append(h('p', { class: 'none' }, '–')); return p; }
     const resets = d.positions.filter(q => q.kind === 'reset');
     const resp = d.positions.filter(q => q.kind === 'respawn');
-    const info = q => `run ${q.run_id}, CP ${q.cp ?? '–'}${q.speed != null ? `, ${Math.round(q.speed)} km/h` : ''}`;
+    const info = q => `Run ${q.run_no ?? '–'} · CP ${q.cp ?? '–'}${q.speed != null ? ` · ${Math.round(q.speed)} km/h` : ''}`;
     const keys = [];
     if (path) {
       const which = path.finished && path.finishMs != null ? `best finish ${race(path.finishMs)}`
@@ -481,15 +507,22 @@
     if (d.marks.length) keys.push({ label: 'CP', color: 'var(--series-4)', kind: 'square' });
     if (path) keys.push({ label: 'Start', color: 'var(--series-3)', kind: 'up' });
     keys.push({ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' });
-    p.append(legend(keys));
-    const marks = d.marks.map(m => ({ cp: m.cp, x: m.x, z: m.z, finish: !!m.is_finish }));
+    // rotation (degrees), kept across redraws of this page
+    const view = { yaw: 0, pitch: 90 };
+    const top = h('button', { type: 'button', class: 'chip' }, 'Top view');
+    p.append(h('div', { class: 'panel-tools' }, legend(keys), top));
+    const marks = d.marks.map(m => ({ cp: m.cp, x: m.x, y: m.y, z: m.z, finish: !!m.is_finish }));
+    const pt = q => ({ x: q.x, y: q.y, z: q.z, info: info(q) });
     chartBox(p, box => C.mapScatter(box, [
-      { name: 'Reset', color: 'var(--series-1)', shape: 'circle', points: resets.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
-      { name: 'Respawn', color: 'var(--series-2)', shape: 'diamond', points: resp.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
-    ], { path: path ? path.segments : [], marks }));
+      { name: 'Reset', color: 'var(--series-1)', shape: 'circle', points: resets.map(pt) },
+      { name: 'Respawn', color: 'var(--series-2)', shape: 'diamond', points: resp.map(pt) },
+    ], { path: path ? path.segments : [], marks, view }));
+    const redraw = drawers[drawers.length - 1];
+    top.addEventListener('click', () => { view.yaw = 0; view.pitch = 90; redraw(); });
     p.append(dataDetails([
-      { label: 'Type', get: q => q.kind }, { label: 'Run', r: true, get: q => q.run_id }, { label: 'CP', r: true, get: q => q.cp ?? '–' },
-      { label: 'x', r: true, get: q => q.x.toFixed(1) }, { label: 'z', r: true, get: q => q.z.toFixed(1) },
+      { label: 'Type', get: q => q.kind }, { label: 'Run', r: true, get: q => q.run_no ?? '–' }, { label: 'CP', r: true, get: q => q.cp ?? '–' },
+      { label: 'x', r: true, get: q => q.x.toFixed(1) }, { label: 'y', r: true, get: q => (q.y != null ? q.y.toFixed(1) : '–') },
+      { label: 'z', r: true, get: q => q.z.toFixed(1) },
       { label: 'Speed', r: true, get: q => (q.speed != null ? `${Math.round(q.speed)} km/h` : '–') },
     ], d.positions));
     return p;

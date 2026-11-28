@@ -49,8 +49,8 @@ const TMSData = (() => {
       for (const p of seg.split(';')) {
         const c = p.split(',');
         if (c.length < 3) continue;
-        const x = Number(c[0]), z = Number(c[2]);
-        if (isFinite(x) && isFinite(z)) pts.push({ x, z });
+        const x = Number(c[0]), y = Number(c[1]), z = Number(c[2]);
+        if (isFinite(x) && isFinite(z)) pts.push({ x, y: isFinite(y) ? y : null, z });
       }
       if (pts.length >= 2) segments.push(pts);
     }
@@ -183,12 +183,24 @@ const TMSData = (() => {
         COALESCE(SUM(respawns), 0) AS respawns, COALESCE(SUM(duration_ms), 0) AS race,
         COALESCE(SUM(duration_ms > 0), 0) AS started, MIN(finish_ms) AS best, AVG(finish_ms) AS avg_finish
       FROM runs WHERE map_uid = ?`, p);
+    // run # (all runs of the map by id) and finish # (finished runs), one ordered pass
+    const ord = new Map();
+    let nRuns = 0, nFinishes = 0;
+    for (const r of rows(db, 'SELECT id, finish_ms IS NOT NULL AS f FROM runs WHERE map_uid = ? ORDER BY id', p)) {
+      nRuns++;
+      if (r.f) nFinishes++;
+      ord.set(r.id, { run: nRuns, fin: r.f ? nFinishes : null });
+    }
+    const runNo = id => (ord.has(id) ? ord.get(id).run : null);
+    const finNo = id => (ord.has(id) ? ord.get(id).fin : null);
     const finishes = rows(db, `SELECT r.id, r.finish_ms, r.is_pb, r.respawns, ${endedExpr(s)} AS at FROM runs r
         WHERE r.map_uid = ? AND r.finish_ms IS NOT NULL ORDER BY r.id`, p);
     const nr = noRespawnByRun(db, s, uid);
     let bestNoRespawn = null;
     for (const f of finishes) {
       f.no_respawn_ms = nr.has(f.id) ? nr.get(f.id) : null;
+      f.run_no = runNo(f.id);
+      f.fin_no = finNo(f.id);
       if (f.no_respawn_ms != null && (!bestNoRespawn || f.no_respawn_ms < bestNoRespawn.ms)) bestNoRespawn = { ms: f.no_respawn_ms, at: f.at };
     }
 
@@ -197,14 +209,15 @@ const TMSData = (() => {
     let best = Infinity;
     if (map.game_pb_at_first_seen > 0) {
       best = map.game_pb_at_first_seen;
-      pbSteps.push({ at: map.first_seen, ms: best, source: 'game' });
+      pbSteps.push({ at: map.first_seen, ms: best, source: 'game', runNo: 0, finNo: 0 });
     }
     for (const f of finishes) {
-      if (f.finish_ms < best) { best = f.finish_ms; pbSteps.push({ at: f.at, ms: best, source: 'run', runId: f.id }); }
+      if (f.finish_ms < best) { best = f.finish_ms; pbSteps.push({ at: f.at, ms: best, source: 'run', runId: f.id, runNo: f.run_no, finNo: f.fin_no }); }
     }
 
     const ranks = s.hasRanks ? rows(db, `SELECT run_id, fetched_at, requested_score, score, zone_id, zone_name,
         position, length FROM ranks WHERE map_uid = ? ORDER BY fetched_at, rowid`, p) : [];
+    for (const r of ranks) { r.run_no = runNo(r.run_id); r.fin_no = finNo(r.run_id); }
 
     const resetsByCp = rows(db, `SELECT max_cp AS cp, COUNT(*) AS n FROM runs
         WHERE map_uid = ? AND end_reason = 'reset' GROUP BY max_cp ORDER BY max_cp`, p);
@@ -215,15 +228,16 @@ const TMSData = (() => {
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.race_ms IS NOT NULL
       GROUP BY e.cp ORDER BY e.cp`, p);
-    const positions = rows(db, `SELECT 'reset' AS kind, r.id AS run_id, r.end_x AS x, r.end_z AS z, r.max_cp AS cp,
+    const positions = rows(db, `SELECT 'reset' AS kind, r.id AS run_id, r.end_x AS x, r.end_y AS y, r.end_z AS z, r.max_cp AS cp,
           r.end_speed AS speed FROM runs r
         WHERE r.map_uid = ? AND r.end_reason = 'reset' AND r.end_x IS NOT NULL AND r.end_z IS NOT NULL
       UNION ALL
-      SELECT 'respawn', e.run_id, e.x, e.z, e.cp, e.speed FROM events e JOIN runs r ON r.id = e.run_id
+      SELECT 'respawn', e.run_id, e.x, e.y, e.z, e.cp, e.speed FROM events e JOIN runs r ON r.id = e.run_id
         WHERE r.map_uid = ? AND e.type = 'respawn' AND e.x IS NOT NULL AND e.z IS NOT NULL`, [uid, uid]);
+    for (const q of positions) q.run_no = runNo(q.run_id);
     const path = mapPath(db, s, uid);
     // mean CP / finish positions on lap 1 (files before v7 have no CP positions: no rows)
-    const marks = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, AVG(e.x) AS x, AVG(e.z) AS z
+    const marks = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, AVG(e.x) AS x, AVG(e.y) AS y, AVG(e.z) AS z
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.x IS NOT NULL AND e.z IS NOT NULL AND (e.lap IS NULL OR e.lap = 1)
       GROUP BY e.cp ORDER BY e.cp`, p);
@@ -240,11 +254,11 @@ const TMSData = (() => {
         ${s.hasRunExtra ? 'r.active_ms, r.distance,' : 'NULL AS active_ms, NULL AS distance,'}
         (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id) AS events
       FROM runs r WHERE r.map_uid = ? ORDER BY r.id DESC`, p);
-    for (const r of runs) r.no_respawn_ms = nr.has(r.id) ? nr.get(r.id) : null;
+    for (const r of runs) { r.no_respawn_ms = nr.has(r.id) ? nr.get(r.id) : null; r.run_no = runNo(r.id); }
 
     const firstFinish = finishes.length ? finishes[0] : null;
     return { map, timers, counts, finishes, pbSteps, firstFinish, bestNoRespawn, ranks, resetsByCp, respawnsByCp,
-             cpTable, positions, path, marks, sessions, runs };
+             cpTable, positions, path, marks, sessions, runs, nRuns, nFinishes };
   }
 
   function runEvents(db, runId) {

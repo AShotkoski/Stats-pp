@@ -113,11 +113,15 @@ namespace Ticks {
 }
 
 namespace Plots {
+    // Inputs stay on (ImPlot skips its input update with NoInputs, so IsPlotHovered would stay false);
+    // pan and zoom are inert: limits are set with Cond::Always and the axes are locked.
     const int FLAGS_STATIC = UI::Plot::PlotFlags::NoMenus | UI::Plot::PlotFlags::NoBoxSelect
-                           | UI::Plot::PlotFlags::NoMouseText | UI::Plot::PlotFlags::NoInputs;
+                           | UI::Plot::PlotFlags::NoMouseText;
+    const int AXIS_FIXED = UI::Plot::AxisFlags::NoMenus | UI::Plot::AxisFlags::Lock;
+    const float HOVER_PX = 10.0f;
 
     void SetupAxis(UI::Plot::Axis axis, PlotAxis@ ax, int flags = UI::Plot::AxisFlags::None) {
-        UI::Plot::SetupAxis(axis, "", flags | UI::Plot::AxisFlags::NoMenus);
+        UI::Plot::SetupAxis(axis, "", flags | AXIS_FIXED);
         UI::Plot::SetupAxisLimits(axis, ax.lo, ax.hi, UI::Plot::Cond::Always);
         UI::Plot::SetupAxisTicks(axis, @ax.v, @ax.l, false);
     }
@@ -125,5 +129,58 @@ namespace Plots {
     // Plot height in pixels, following Openplanet's UI scale.
     float Height(float h) {
         return h * UI::GetScale();
+    }
+
+    // ---- hover: per frame only while the plot is hovered, no allocation ----
+    bool hovered = false;
+    vec2 mouse;             // plot units
+    float kx = 1;           // pixels per plot unit
+    float ky = 1;
+    float bestD2 = 0;       // squared pixel distance of the last Nearest() hit
+
+    // Call after the axes are set up, with the limits passed to them. False when the plot is not hovered.
+    bool BeginHover(double xlo, double xhi, double ylo, double yhi) {
+        hovered = UI::Plot::IsPlotHovered();
+        if (!hovered) return false;
+        mouse = UI::Plot::GetPlotMousePos();
+        vec2 a = UI::Plot::PlotToPixels(xlo, ylo);
+        vec2 b = UI::Plot::PlotToPixels(xhi, yhi);
+        kx = xhi > xlo ? Math::Abs(b.x - a.x) / float(xhi - xlo) : 1.0f;
+        ky = yhi > ylo ? Math::Abs(b.y - a.y) / float(yhi - ylo) : 1.0f;
+        return true;
+    }
+
+    bool BeginHover(PlotAxis@ ax, PlotAxis@ ay) {
+        return BeginHover(ax.lo, ax.hi, ay.lo, ay.hi);
+    }
+
+    // Index of the point nearest to the mouse within HOVER_PX, or -1. O(n).
+    int Nearest(PlotSeries@ s) {
+        int best = -1;
+        float r2 = HOVER_PX * HOVER_PX * UI::GetScale() * UI::GetScale();
+        for (uint i = 0; i < s.xs.Length; i++) {
+            float dx = (s.xs[i] - mouse.x) * kx;
+            float dy = (s.ys[i] - mouse.y) * ky;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= r2) {
+                r2 = d2;
+                best = int(i);
+            }
+        }
+        bestD2 = r2;
+        return best;
+    }
+
+    // Bar under the mouse (bars at x = 0, 1, 2, ... of width `width`), or -1.
+    int BarAt(uint count, float width) {
+        int i = int(Math::Floor(mouse.x + 0.5f));
+        if (i < 0 || uint(i) >= count || Math::Abs(mouse.x - float(i)) > width / 2) return -1;
+        return i;
+    }
+
+    void Tooltip(const string &in text) {
+        UI::BeginTooltip();
+        UI::Text(text);
+        UI::EndTooltip();
     }
 }

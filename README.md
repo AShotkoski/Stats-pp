@@ -1,4 +1,4 @@
-# Stats++ (0.6.0)
+# Stats++ (0.7.0)
 
 Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
 stats into SQLite, shows a small HUD and a stats window, and comes with an offline web viewer (`viewer/`).
@@ -29,7 +29,9 @@ stats into SQLite, shows a small HUD and a stats window, and comes with an offli
   teleport. Points are taken only while the race clock runs. Finished beats unfinished, then the lower
   finish time; among unfinished runs the higher CP, then the longer distance (at least 50 m). A run picked
   up with its clock already running (plugin loaded mid-run) is never used. Recorded in memory and written
-  in the run's transaction, only when it replaces the stored line.
+  in the run's transaction, only when it replaces the stored line. Setting *General > Record driven line*
+  (default on): off, nothing is sampled or written, and a run during which it was off at any moment is
+  never stored; stored lines are still drawn.
 - **Maps**: name, author, medal times, CPs per lap, laps, first/last seen, game PB at the first visit.
 - **Ranks**: leaderboard position after a finish, one row per zone (World, continent, country, region).
 - **Hidden flag and tags** per map (set in the stats window, see below).
@@ -55,7 +57,7 @@ editor. Online-only rules:
 
 | Category | Setting | Default |
 |---|---|---|
-| General | Enabled; Track online play; Hide new maps automatically; Hide HUD when the game UI is hidden; Lock HUD position; HUD: show session value next to total; HUD: show map name | on; on; off; on; off; off; off |
+| General | Enabled; Track online play; Hide new maps automatically; Record driven line; Hide HUD when the game UI is hidden; Lock HUD position; HUD: show session value next to total; HUD: show map name | on; on; off; on; on; off; off; off |
 | Overlay (own tab) | One line per HUD row with **Always** / **F3 only** / **Hidden** buttons | time on map and driving time Always, the rest F3 only |
 | Format | Timer decimals (0-3); Finish time decimals (0-3: PB, first / last / average finish, rank time); Always show hours on HUD timers; Show HUD row labels; Show date of first finish; Rank row zone (World / Continent / Country / Region); HUD background opacity; HUD font size; HUD label colour; HUD value colour; HUD outline (Off / Window / Each row) with colour, width and opacity | 0; 3; off; on; on; World; 0.85; 16; light grey; white; Off |
 | Leaderboard | Fetch leaderboard position: `Off`, `PBsOnly`, `EveryFinish` (one background request per finish / PB) | EveryFinish |
@@ -88,9 +90,13 @@ back to the loaded map.
 - **Map** page: Hide / Unhide, tags (click a tag to remove it, a known tag to add it, or type a new one),
   and the tabs Summary, Runs, Checkpoints, Sessions, Graphs. Runs and Summary show the no-respawn time;
   the PB progression graph can add each respawned finish at its no-respawn time ("No-respawn times").
-  The reset and respawn positions graph is a top-down view (z down, as in the viewer) drawn over the
-  map's driven line, the mean CP positions (lap 1) and the start; when a line is stored, a line under its
-  title says which run it is from.
+  *X axis* (Date / Run # / Finish #, remembered) sets the x axis of the PB and leaderboard graphs: run # is
+  the run's place among all runs of the map, finish # among its finishes. Hovering a point or bar shows its
+  values (time, date, run # and finish #; position; count; CP and speed).
+  The reset and respawn positions graph is a 3D view of the map's driven line, the mean CP positions
+  (lap 1), the start and a ground grid on 32 m blocks at the lowest altitude, fitted to the plot at equal
+  scale for the current view: drag to rotate, *Top view* for the top-down view (z down, as in the viewer);
+  it opens in the top view for each map. When a line is stored, a line under the title says which run it is from.
 
 Hiding also works from *Plugins > Stats++ > Hide current map* without opening the window. Hidden maps
 are still tracked and the HUD is unchanged. The medal is a coloured dot for the best known time (best
@@ -155,8 +161,10 @@ distances in metres. Runs reset during the countdown have `duration_ms = 0`.
 `viewer/viewer.html` is a single offline page: open it in Chrome (double-click, `file://` is fine), click
 *Open stats.db* and pick the file above. Chrome remembers the file (*Reopen stats.db*); *Refresh* re-reads
 it. The file is never written. It opens schema v1 to v7 files (for files before v6 the no-respawn time is
-computed from the events with the same rule; files before v7 have no driven line). The positions panel
-draws the driven line, the CP marks and the start under the reset and respawn dots. Hidden maps are listed only after
+computed from the events with the same rule; files before v7 have no driven line). The map page has the
+same *X axis* choice for the PB and leaderboard charts (kept until reload), tooltips with run # and
+finish #, and the positions panel as a rotatable 3D view (pointer drag, *Top view*) of the driven line,
+CP marks, start and ground grid under the reset and respawn dots. Hidden maps are listed only after
 *Hidden maps* and a confirmation, and are left out of the overview totals and tag filters; reloading
 forgets the reveal. Tags show on map rows and pages, with filter chips on the overview.
 
