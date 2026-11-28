@@ -68,6 +68,8 @@ class RunTracker {
     int64 runActiveMs = 0;      // driving time (Grinding Stats rules) while this run was active
     float distance = 0;         // metres driven, teleports excluded
     EventBuf@ ev = EventBuf();
+    PathBuf@ path = PathBuf();
+    bool pathFromStart = false; // false for a run adopted with its clock already running (path starts mid-map)
     // NoRespawnMs scratch, per CP index; grown only when a run has more CPs than any before
     array<int> nrSplit;
     array<int> nrResp;
@@ -80,6 +82,7 @@ class RunTracker {
         runActive = false;
         pendingStart = false;
         ev.Clear();
+        path.Clear();
     }
 
     void BeginRun() {
@@ -95,6 +98,8 @@ class RunTracker {
         runActiveMs = 0;
         distance = 0;
         ev.Clear();
+        path.Clear();
+        pathFromStart = true;
         if (S_Debug) trace("[Stats++] run begin, UISequence=" + DebugUISequence());
     }
 
@@ -103,6 +108,13 @@ class RunTracker {
         if (!runActive) return;
         runActiveMs += activeDelta;
         distance += moved;
+    }
+
+    // Per frame, O(1), after Step. Points are stored only while the run's clock runs: the new StartTime
+    // can arrive before the teleport back to the start, so the countdown frames would otherwise store
+    // the previous run's last position as the first point.
+    void FeedPath(VehicleSampler@ vs) {
+        path.Feed(vs, runActive && lastRaceTime > 0);
     }
 
     // playing: the terminal's UI sequence is Playing. SOLO: a run only begins while it is (the game sets
@@ -115,8 +127,10 @@ class RunTracker {
             trackedCp = s.cpCount;
             trackedResp = s.nbRespawns;
             lastRaceTime = s.raceTime;
-            if (s.racing && !s.isFinished && (online || playing)) BeginRun();
-            else if (!s.isFinished) pendingStart = true;
+            if (s.racing && !s.isFinished && (online || playing)) {
+                BeginRun();
+                pathFromStart = s.raceTime <= 0;
+            } else if (!s.isFinished) pendingStart = true;
             return;
         }
 
@@ -177,7 +191,8 @@ class RunTracker {
             bool fin = uint(trackedCp) == s.cpsToFinish;
             if (S_Debug) trace("[Stats++] " + (fin ? "finish" : "cp") + " idx=" + trackedCp + " t=" + t + " lap=" + lap + " CpCount=" + s.cpCount + " CPsToFinish=" + s.cpsToFinish + " IsFinished=" + s.isFinished + " CurrentLap=" + s.currentLap + " speed=" + vs.CpSpeed());
             if (fin) {
-                ev.Add(EV_FINISH, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), NULL_REAL, NULL_REAL, NULL_REAL);
+                if (vs.prevValid) ev.Add(EV_FINISH, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), vs.prevPos.x, vs.prevPos.y, vs.prevPos.z);
+                else ev.Add(EV_FINISH, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), NULL_REAL, NULL_REAL, NULL_REAL);
                 finishMs = t;
                 noRespawnMs = NoRespawnMs();
                 if (S_Debug) trace("[Stats++] no-respawn " + noRespawnMs + " (finish " + finishMs + "); MLFeed: " + src.DebugNoRespawn());
@@ -186,7 +201,8 @@ class RunTracker {
                 EndRun(END_FINISH, vs, now);
                 return;
             }
-            ev.Add(EV_CP, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), NULL_REAL, NULL_REAL, NULL_REAL);
+            if (vs.prevValid) ev.Add(EV_CP, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), vs.prevPos.x, vs.prevPos.y, vs.prevPos.z);
+            else ev.Add(EV_CP, trackedCp, lap, t, vs.CpSpeed(), vs.CpFront(), NULL_REAL, NULL_REAL, NULL_REAL);
         }
 
         if (s.nbRespawns > trackedResp) {
@@ -269,6 +285,7 @@ class RunTracker {
         if (reason == END_FINISH) {
             durationMs = finishMs == NULL_INT ? Math::Max(0, lastRaceTime) : finishMs;
             hasEnd = false;
+            path.AddFinal(vs);
         } else {
             // idle reset/leave (under 20 m driven): kept, but adds no race time
             durationMs = distance < 20.0f ? 0 : Math::Max(0, lastRaceTime);

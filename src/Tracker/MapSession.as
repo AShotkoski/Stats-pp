@@ -60,6 +60,12 @@ class MapHistory {
     array<int64> zonePos;       // latest known position per zone
     array<int64> zoneScore;     // the time that position belongs to
     uint rankNonce = 0;         // bumped on every rank update (overlay change detection)
+    // run of the stored driven line (map_paths)
+    bool hasPath = false;
+    bool pathFinished = false;
+    int64 pathFinishMs = -1;
+    int64 pathMaxCp = 0;
+    double pathDistance = 0;
 
     MapHistory() { Clear(); }
 
@@ -72,9 +78,31 @@ class MapHistory {
         zoneScore.Resize(NB_ZONES);
         for (uint i = 0; i < NB_ZONES; i++) { zonePos[i] = -1; zoneScore[i] = -1; }
         rankNonce++;
+        hasPath = false; pathFinished = false; pathFinishMs = -1; pathMaxCp = 0; pathDistance = 0;
     }
 
     int64 AvgFinishMs() { return finCount > 0 ? finSum / finCount : int64(-1); }
+
+    // The ended run's path replaces the stored one: finished beats unfinished, then the lower finish
+    // time; among unfinished runs the higher CP, then the longer distance. Unfinished runs need 50 m.
+    bool PathBeats(RunTracker@ r) {
+        if (!r.pathFromStart || r.path.count < 2) return false;
+        bool fin = r.endReason == END_FINISH && r.finishMs != NULL_INT;
+        if (!fin && r.distance < 50.0f) return false;
+        if (!hasPath) return true;
+        if (pathFinished) return fin && (pathFinishMs < 0 || int64(r.finishMs) < pathFinishMs);
+        if (fin) return true;
+        if (int64(r.maxCp) != pathMaxCp) return int64(r.maxCp) > pathMaxCp;
+        return double(r.distance) > pathDistance;
+    }
+
+    void SetPath(RunTracker@ r) {
+        hasPath = true;
+        pathFinished = r.endReason == END_FINISH && r.finishMs != NULL_INT;
+        pathFinishMs = pathFinished ? int64(r.finishMs) : int64(-1);
+        pathMaxCp = r.maxCp;
+        pathDistance = r.distance;
+    }
 }
 
 class MapMeta {
@@ -142,6 +170,7 @@ class MapSession {
         sampler.Sample(now);
         tracker.AddFrame(activeDelta, sampler.lastMove);
         if (source.Poll(snap, now)) tracker.Step(snap, source, sampler, now, timers.playing);
+        tracker.FeedPath(sampler);  // after Step: a run begun this frame starts from an empty path
 
         if (S_DiskSaveSec > 0 && now - lastDiskSave >= uint64(S_DiskSaveSec) * 1000) {
             lastDiskSave = now;
@@ -237,12 +266,15 @@ class MapSession {
         int cpl = snap.available ? int(snap.cpsPerLap) : 0;
         int laps = snap.available ? int(snap.laps) : 0;
         int64 t0 = S_PerfMonitor ? Perf::Now() : int64(0);
-        int64 runId = Db::WriteRun(sessionId, meta.uid, r, wall, timers.activeMs, Time::Stamp, cpl, laps);
+        bool withPath = hist.PathBeats(r);
+        bool pathWritten = false;
+        int64 runId = Db::WriteRun(sessionId, meta.uid, r, wall, timers.activeMs, Time::Stamp, cpl, laps, withPath, pathWritten);
         if (S_PerfMonitor) Perf::runWrite.Add(Perf::Now() - t0);
         if (runId >= 0) {
             writtenWall = wall;
             writtenActive = timers.activeMs;
         }
+        if (pathWritten) hist.SetPath(r);
 
         if (r.endReason == END_FINISH && r.finishMs != NULL_INT) {
             hist.finCount++;

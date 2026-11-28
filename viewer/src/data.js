@@ -37,7 +37,34 @@ const TMSData = (() => {
       hasHidden: mapCols.has('hidden'),                                          // v4
       hasTags: tables.has('map_tags'),                                           // v4
       hasNoRespawn: runCols.has('no_respawn_ms'),                                // v6
+      hasPaths: tables.has('map_paths'),                                         // v7
     };
+  }
+
+  // map_paths.points: segments split by '|', points by ';', each "x,y,z" (see the plugin's PathBuf::Encode)
+  function parsePath(points) {
+    const segments = [];
+    for (const seg of String(points || '').split('|')) {
+      const pts = [];
+      for (const p of seg.split(';')) {
+        const c = p.split(',');
+        if (c.length < 3) continue;
+        const x = Number(c[0]), z = Number(c[2]);
+        if (isFinite(x) && isFinite(z)) pts.push({ x, z });
+      }
+      if (pts.length >= 2) segments.push(pts);
+    }
+    return segments;
+  }
+
+  // driven line of the best run so far (v7), null when none is stored
+  function mapPath(db, s, uid) {
+    if (!s.hasPaths) return null;
+    const r = one(db, 'SELECT run_id, finished, finish_ms, max_cp, points FROM map_paths WHERE map_uid = ?', [uid]);
+    if (!r) return null;
+    const segments = parsePath(r.points);
+    if (!segments.length) return null;
+    return { runId: r.run_id, finished: !!r.finished, finishMs: r.finish_ms, maxCp: r.max_cp, segments };
   }
 
   // SQL expression for when a run ended (v1 files have no ended_at column).
@@ -194,6 +221,12 @@ const TMSData = (() => {
       UNION ALL
       SELECT 'respawn', e.run_id, e.x, e.z, e.cp, e.speed FROM events e JOIN runs r ON r.id = e.run_id
         WHERE r.map_uid = ? AND e.type = 'respawn' AND e.x IS NOT NULL AND e.z IS NOT NULL`, [uid, uid]);
+    const path = mapPath(db, s, uid);
+    // mean CP / finish positions on lap 1 (files before v7 have no CP positions: no rows)
+    const marks = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, AVG(e.x) AS x, AVG(e.z) AS z
+      FROM events e JOIN runs r ON r.id = e.run_id
+      WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.x IS NOT NULL AND e.z IS NOT NULL AND (e.lap IS NULL OR e.lap = 1)
+      GROUP BY e.cp ORDER BY e.cp`, p);
     const sesExtra = s.hasSessionExtra ? 's.game_mode, s.server_name,' : 'NULL AS game_mode, NULL AS server_name,';
     const sessions = rows(db, `SELECT s.id, s.started_at, s.ended_at, s.wall_ms, s.active_ms, s.plugin_version, s.mode, ${sesExtra}
         (SELECT COUNT(*) FROM runs r WHERE r.session_id = s.id) AS runs,
@@ -211,7 +244,7 @@ const TMSData = (() => {
 
     const firstFinish = finishes.length ? finishes[0] : null;
     return { map, timers, counts, finishes, pbSteps, firstFinish, bestNoRespawn, ranks, resetsByCp, respawnsByCp,
-             cpTable, positions, sessions, runs };
+             cpTable, positions, path, marks, sessions, runs };
   }
 
   function runEvents(db, runId) {
@@ -286,7 +319,7 @@ const TMSData = (() => {
     return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
   }
 
-  return { patchWalHeader, schema, noRespawn, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
+  return { patchWalHeader, schema, noRespawn, parsePath, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
 })();
 
 if (typeof module !== 'undefined') module.exports = TMSData;

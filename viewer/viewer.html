@@ -201,6 +201,7 @@ h1.tmname { font-stretch: 87.5%; }
 .key-line { width: 14px; height: 2px; border-radius: 1px; background: var(--c); }
 .key-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
 .key-diamond { width: 8px; height: 8px; transform: rotate(45deg); background: var(--c); }
+.key-square { width: 8px; height: 8px; background: var(--c); }
 details.data { margin-top: 0.35rem; font-size: var(--step--1); }
 details.data summary { color: var(--ink-2); cursor: pointer; width: max-content; }
 details.data .table-wrap { margin-top: 0.5rem; max-height: 16rem; overflow: auto; background: var(--surface-1); }
@@ -224,6 +225,14 @@ svg.viz { display: block; overflow: visible; }
 .viz-dot { stroke: var(--surface-1); stroke-width: 2; }
 .viz-dot.is-hover { stroke: var(--ink); }
 .viz-bar.is-hover { filter: brightness(1.2); }
+/* top-down map: driven line under CP marks under the dots; dots part-transparent so stacks read as density */
+.viz-path { fill: none; stroke: var(--muted-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.viz-mark { fill: var(--series-4); stroke: var(--surface-1); stroke-width: 1.5; }
+.viz-mark-label { fill: var(--ink-2); font: 500 11px var(--font-num); font-variant-numeric: tabular-nums; }
+.viz-start { fill: var(--series-3); stroke: var(--surface-1); stroke-width: 1.5; }
+.viz-mark.is-hover, .viz-start.is-hover { stroke: var(--ink); }
+.viz-map .viz-dot { fill-opacity: 0.6; stroke-width: 1; }
+.viz-map .viz-dot.is-hover { fill-opacity: 1; }
 .viz-tip {
   position: fixed; z-index: 30; display: none; pointer-events: none;
   background: var(--surface-2); border: 1px solid var(--hairline); border-radius: 8px;
@@ -531,7 +540,34 @@ const TMSData = (() => {
       hasHidden: mapCols.has('hidden'),                                          // v4
       hasTags: tables.has('map_tags'),                                           // v4
       hasNoRespawn: runCols.has('no_respawn_ms'),                                // v6
+      hasPaths: tables.has('map_paths'),                                         // v7
     };
+  }
+
+  // map_paths.points: segments split by '|', points by ';', each "x,y,z" (see the plugin's PathBuf::Encode)
+  function parsePath(points) {
+    const segments = [];
+    for (const seg of String(points || '').split('|')) {
+      const pts = [];
+      for (const p of seg.split(';')) {
+        const c = p.split(',');
+        if (c.length < 3) continue;
+        const x = Number(c[0]), z = Number(c[2]);
+        if (isFinite(x) && isFinite(z)) pts.push({ x, z });
+      }
+      if (pts.length >= 2) segments.push(pts);
+    }
+    return segments;
+  }
+
+  // driven line of the best run so far (v7), null when none is stored
+  function mapPath(db, s, uid) {
+    if (!s.hasPaths) return null;
+    const r = one(db, 'SELECT run_id, finished, finish_ms, max_cp, points FROM map_paths WHERE map_uid = ?', [uid]);
+    if (!r) return null;
+    const segments = parsePath(r.points);
+    if (!segments.length) return null;
+    return { runId: r.run_id, finished: !!r.finished, finishMs: r.finish_ms, maxCp: r.max_cp, segments };
   }
 
   // SQL expression for when a run ended (v1 files have no ended_at column).
@@ -688,6 +724,12 @@ const TMSData = (() => {
       UNION ALL
       SELECT 'respawn', e.run_id, e.x, e.z, e.cp, e.speed FROM events e JOIN runs r ON r.id = e.run_id
         WHERE r.map_uid = ? AND e.type = 'respawn' AND e.x IS NOT NULL AND e.z IS NOT NULL`, [uid, uid]);
+    const path = mapPath(db, s, uid);
+    // mean CP / finish positions on lap 1 (files before v7 have no CP positions: no rows)
+    const marks = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, AVG(e.x) AS x, AVG(e.z) AS z
+      FROM events e JOIN runs r ON r.id = e.run_id
+      WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.x IS NOT NULL AND e.z IS NOT NULL AND (e.lap IS NULL OR e.lap = 1)
+      GROUP BY e.cp ORDER BY e.cp`, p);
     const sesExtra = s.hasSessionExtra ? 's.game_mode, s.server_name,' : 'NULL AS game_mode, NULL AS server_name,';
     const sessions = rows(db, `SELECT s.id, s.started_at, s.ended_at, s.wall_ms, s.active_ms, s.plugin_version, s.mode, ${sesExtra}
         (SELECT COUNT(*) FROM runs r WHERE r.session_id = s.id) AS runs,
@@ -705,7 +747,7 @@ const TMSData = (() => {
 
     const firstFinish = finishes.length ? finishes[0] : null;
     return { map, timers, counts, finishes, pbSteps, firstFinish, bestNoRespawn, ranks, resetsByCp, respawnsByCp,
-             cpTable, positions, sessions, runs };
+             cpTable, positions, path, marks, sessions, runs };
   }
 
   function runEvents(db, runId) {
@@ -780,7 +822,7 @@ const TMSData = (() => {
     return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
   }
 
-  return { patchWalHeader, schema, noRespawn, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
+  return { patchWalHeader, schema, noRespawn, parsePath, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
 })();
 
 if (typeof module !== 'undefined') module.exports = TMSData;
@@ -1021,54 +1063,86 @@ const TMSCharts = (() => {
   }
 
   /**
-   * Top-down scatter (x/z), equal scale on both axes. series: [{name, color, shape, points:[{x, y, info}]}]
+   * Top-down map (x/z), equal scale on both axes, z growing downwards. Fills the container's width; the
+   * height follows the data's aspect ratio (clamped).
+   * series: dots [{name, color, shape, points:[{x, y, info}]}]
+   * opts: {path: [[{x, z}]] (driven line segments), marks: [{cp, x, z, finish}], minHeight, maxHeight}
    */
+  const MM = { top: 12, right: 12, bottom: 26, left: 12 };
   function mapScatter(container, series, opts = {}) {
-    const f = frame(container, opts.height || 340);
-    const all = series.flatMap(s => s.points);
-    if (!all.length) return;
-    let x0 = Math.min(...all.map(p => p.x)), x1 = Math.max(...all.map(p => p.x));
-    let y0 = Math.min(...all.map(p => p.y)), y1 = Math.max(...all.map(p => p.y));
-    const span = Math.max(x1 - x0, y1 - y0, 64) * 1.1;
+    const path = opts.path || [], marks = opts.marks || [];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const s of series) for (const p of s.points) grow(p.x, p.y);
+    for (const seg of path) for (const p of seg) grow(p.x, p.z);
+    for (const m of marks) grow(m.x, m.z);
+    if (x0 > x1) { container.replaceChildren(); return; }
+    const wx = Math.max(x1 - x0, 64) * 1.08, wy = Math.max(y1 - y0, 64) * 1.08;
+    const W = Math.max(280, Math.floor(container.clientWidth || 600));
+    const iw = W - MM.left - MM.right;
+    const H = Math.round(Math.min(opts.maxHeight || 640, Math.max(opts.minHeight || 300, iw * wy / wx + MM.top + MM.bottom)));
+    const f = frame(container, H);
+    f.svg.classList.add('viz-map');
+    const ih = H - MM.top - MM.bottom;
+    const scale = Math.min(iw / wx, ih / wy);
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const scale = Math.min(f.iw, f.ih) / span;
-    const ox = M.left + f.iw / 2, oy = M.top + f.ih / 2;
+    const ox = MM.left + iw / 2, oy = MM.top + ih / 2;
     const sx = x => ox + (x - cx) * scale;
     const sy = y => oy + (y - cy) * scale;   // z grows downwards, like a top-down view
     const g = el('g', {}, f.svg);
     // grid in metres, 32 m = one Trackmania block
-    const block = 32 * Math.max(1, Math.round(span / 32 / 8));
-    for (let gx = Math.ceil((cx - f.iw / 2 / scale) / block) * block; sx(gx) <= M.left + f.iw; gx += block) {
-      if (sx(gx) >= M.left) el('line', { x1: sx(gx), x2: sx(gx), y1: M.top, y2: M.top + f.ih, class: 'viz-grid' }, g);
+    const block = 32 * Math.max(1, Math.round(Math.max(wx, wy) / 32 / 8));
+    for (let gx = Math.ceil((cx - iw / 2 / scale) / block) * block; sx(gx) <= MM.left + iw; gx += block) {
+      if (sx(gx) >= MM.left) el('line', { x1: sx(gx), x2: sx(gx), y1: MM.top, y2: MM.top + ih, class: 'viz-grid' }, g);
     }
-    for (let gy = Math.ceil((cy - f.ih / 2 / scale) / block) * block; sy(gy) <= M.top + f.ih; gy += block) {
-      if (sy(gy) >= M.top) el('line', { x1: M.left, x2: M.left + f.iw, y1: sy(gy), y2: sy(gy), class: 'viz-grid' }, g);
+    for (let gy = Math.ceil((cy - ih / 2 / scale) / block) * block; sy(gy) <= MM.top + ih; gy += block) {
+      if (sy(gy) >= MM.top) el('line', { x1: MM.left, x2: MM.left + iw, y1: sy(gy), y2: sy(gy), class: 'viz-grid' }, g);
     }
-    const note = el('text', { x: M.left + f.iw, y: f.H - 8, 'text-anchor': 'end', class: 'viz-tick' }, g);
+    const note = el('text', { x: MM.left + iw, y: H - 8, 'text-anchor': 'end', class: 'viz-tick' }, g);
     note.textContent = `${block} m`;
-    const dots = [];
+
+    const hover = [];   // {X, Y, m, color, value, label}
+    // driven line, one polyline per segment (never drawn across a respawn)
+    for (const seg of path) {
+      let d = '';
+      for (let i = 0; i < seg.length; i++) d += `${i ? 'L' : 'M'}${sx(seg[i].x).toFixed(1)},${sy(seg[i].z).toFixed(1)}`;
+      el('path', { d, class: 'viz-path' }, g);
+    }
+    // CP marks with their number
+    for (const mk of marks) {
+      const X = sx(mk.x), Y = sy(mk.z);
+      const m = el('rect', { x: X - 4, y: Y - 4, width: 8, height: 8, class: 'viz-mark' }, g);
+      const t = el('text', { x: X + 7, y: Y - 6, class: 'viz-mark-label' }, g);
+      t.textContent = mk.finish ? 'Finish' : String(mk.cp);
+      hover.push({ X, Y, m, value: mk.finish ? 'Finish' : `CP ${mk.cp}` });
+    }
+    if (path.length && path[0].length) {
+      const X = sx(path[0][0].x), Y = sy(path[0][0].z);
+      const m = el('path', { d: `M${X},${Y - 7}L${X + 6},${Y + 4}L${X - 6},${Y + 4}Z`, class: 'viz-start' }, g);
+      hover.push({ X, Y, m, value: 'Start' });
+    }
     for (const s of series) {
       for (const p of s.points) {
         const X = sx(p.x), Y = sy(p.y);
         const m = s.shape === 'diamond'
           ? el('path', { d: `M${X},${Y - 6}L${X + 6},${Y}L${X},${Y + 6}L${X - 6},${Y}Z`, fill: s.color, class: 'viz-dot' }, g)
           : el('circle', { cx: X, cy: Y, r: 5, fill: s.color, class: 'viz-dot' }, g);
-        dots.push({ X, Y, s, p, m });
+        hover.push({ X, Y, m, color: s.color, value: p.info, label: s.name });
       }
     }
-    // nearest-point hover layer
-    const hit = el('rect', { x: M.left, y: M.top, width: f.iw, height: f.ih, fill: 'transparent' }, f.svg);
+    // nearest-point hover layer (dots last, so they win ties over the marks beneath them)
+    const hit = el('rect', { x: MM.left, y: MM.top, width: iw, height: ih, fill: 'transparent' }, f.svg);
     let cur = null;
     hit.addEventListener('pointermove', ev => {
       const r = f.svg.getBoundingClientRect();
       const px = ev.clientX - r.left, py = ev.clientY - r.top;
       let best = null, bd = 24 * 24;
-      for (const d of dots) { const dd = (d.X - px) ** 2 + (d.Y - py) ** 2; if (dd < bd) { bd = dd; best = d; } }
+      for (const d of hover) { const dd = (d.X - px) ** 2 + (d.Y - py) ** 2; if (dd <= bd) { bd = dd; best = d; } }
       if (cur && cur !== best) cur.m.classList.remove('is-hover');
       cur = best;
       if (!best) { hideTip(); return; }
       best.m.classList.add('is-hover');
-      showTip(ev.clientX, ev.clientY, [{ color: best.s.color, value: best.p.info, label: best.s.name }]);
+      showTip(ev.clientX, ev.clientY, [{ color: best.color, value: best.value, label: best.label }]);
     });
     hit.addEventListener('pointerleave', () => { if (cur) cur.m.classList.remove('is-hover'); cur = null; hideTip(); });
   }
@@ -1547,15 +1621,26 @@ const TMSCharts = (() => {
 
   function positionsPanel(d) {
     const p = panel('Reset and respawn positions', true);
-    if (!d.positions.length) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    const path = d.path;
+    if (!d.positions.length && !path) { p.append(h('p', { class: 'none' }, '–')); return p; }
     const resets = d.positions.filter(q => q.kind === 'reset');
     const resp = d.positions.filter(q => q.kind === 'respawn');
     const info = q => `run ${q.run_id}, CP ${q.cp ?? '–'}${q.speed != null ? `, ${Math.round(q.speed)} km/h` : ''}`;
-    p.append(legend([{ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' }]));
+    const keys = [];
+    if (path) {
+      const which = path.finished && path.finishMs != null ? `best finish ${race(path.finishMs)}`
+        : `furthest run, ${path.maxCp > 0 ? `CP ${path.maxCp}` : 'no CP'}`;
+      keys.push({ label: `Driven line (${which})`, color: 'var(--muted-series)', kind: 'line' });
+    }
+    if (d.marks.length) keys.push({ label: 'CP', color: 'var(--series-4)', kind: 'square' });
+    if (path) keys.push({ label: 'Start', color: 'var(--series-3)', kind: 'up' });
+    keys.push({ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' });
+    p.append(legend(keys));
+    const marks = d.marks.map(m => ({ cp: m.cp, x: m.x, z: m.z, finish: !!m.is_finish }));
     chartBox(p, box => C.mapScatter(box, [
       { name: 'Reset', color: 'var(--series-1)', shape: 'circle', points: resets.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
       { name: 'Respawn', color: 'var(--series-2)', shape: 'diamond', points: resp.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
-    ], { height: 380 }));
+    ], { path: path ? path.segments : [], marks }));
     p.append(dataDetails([
       { label: 'Type', get: q => q.kind }, { label: 'Run', r: true, get: q => q.run_id }, { label: 'CP', r: true, get: q => q.cp ?? '–' },
       { label: 'x', r: true, get: q => q.x.toFixed(1) }, { label: 'z', r: true, get: q => q.z.toFixed(1) },

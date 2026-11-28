@@ -15,6 +15,7 @@ class VehicleSampler {
     float lastNonZeroSpeed = 0;
     float lastNonZeroFront = 0;
     float lastMove = 0;         // metres moved since the previous frame; 0 on teleports and gaps
+    bool teleported = false;    // a teleport or gap was detected this frame
 
     // Output of Pick()
     bool pickValid = false;
@@ -26,6 +27,7 @@ class VehicleSampler {
         tpValid = false;
         pickValid = false;
         lastMove = 0;
+        teleported = false;
         lastNonZeroSpeed = 0;
         lastNonZeroFront = 0;
     }
@@ -33,6 +35,7 @@ class VehicleSampler {
     void Sample(uint64 now) {
         auto vis = VehicleState::ViewingPlayerState();
         lastMove = 0;
+        teleported = false;
         if (vis is null) {
             if (prevValid) MarkTeleport(now);
             prevValid = false;
@@ -58,6 +61,7 @@ class VehicleSampler {
     }
 
     void MarkTeleport(uint64 now) {
+        teleported = true;
         tpValid = true;
         tpPos = prevPos;
         tpSpeed = prevSpeed;

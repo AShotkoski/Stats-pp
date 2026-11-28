@@ -232,54 +232,86 @@ const TMSCharts = (() => {
   }
 
   /**
-   * Top-down scatter (x/z), equal scale on both axes. series: [{name, color, shape, points:[{x, y, info}]}]
+   * Top-down map (x/z), equal scale on both axes, z growing downwards. Fills the container's width; the
+   * height follows the data's aspect ratio (clamped).
+   * series: dots [{name, color, shape, points:[{x, y, info}]}]
+   * opts: {path: [[{x, z}]] (driven line segments), marks: [{cp, x, z, finish}], minHeight, maxHeight}
    */
+  const MM = { top: 12, right: 12, bottom: 26, left: 12 };
   function mapScatter(container, series, opts = {}) {
-    const f = frame(container, opts.height || 340);
-    const all = series.flatMap(s => s.points);
-    if (!all.length) return;
-    let x0 = Math.min(...all.map(p => p.x)), x1 = Math.max(...all.map(p => p.x));
-    let y0 = Math.min(...all.map(p => p.y)), y1 = Math.max(...all.map(p => p.y));
-    const span = Math.max(x1 - x0, y1 - y0, 64) * 1.1;
+    const path = opts.path || [], marks = opts.marks || [];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const s of series) for (const p of s.points) grow(p.x, p.y);
+    for (const seg of path) for (const p of seg) grow(p.x, p.z);
+    for (const m of marks) grow(m.x, m.z);
+    if (x0 > x1) { container.replaceChildren(); return; }
+    const wx = Math.max(x1 - x0, 64) * 1.08, wy = Math.max(y1 - y0, 64) * 1.08;
+    const W = Math.max(280, Math.floor(container.clientWidth || 600));
+    const iw = W - MM.left - MM.right;
+    const H = Math.round(Math.min(opts.maxHeight || 640, Math.max(opts.minHeight || 300, iw * wy / wx + MM.top + MM.bottom)));
+    const f = frame(container, H);
+    f.svg.classList.add('viz-map');
+    const ih = H - MM.top - MM.bottom;
+    const scale = Math.min(iw / wx, ih / wy);
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const scale = Math.min(f.iw, f.ih) / span;
-    const ox = M.left + f.iw / 2, oy = M.top + f.ih / 2;
+    const ox = MM.left + iw / 2, oy = MM.top + ih / 2;
     const sx = x => ox + (x - cx) * scale;
     const sy = y => oy + (y - cy) * scale;   // z grows downwards, like a top-down view
     const g = el('g', {}, f.svg);
     // grid in metres, 32 m = one Trackmania block
-    const block = 32 * Math.max(1, Math.round(span / 32 / 8));
-    for (let gx = Math.ceil((cx - f.iw / 2 / scale) / block) * block; sx(gx) <= M.left + f.iw; gx += block) {
-      if (sx(gx) >= M.left) el('line', { x1: sx(gx), x2: sx(gx), y1: M.top, y2: M.top + f.ih, class: 'viz-grid' }, g);
+    const block = 32 * Math.max(1, Math.round(Math.max(wx, wy) / 32 / 8));
+    for (let gx = Math.ceil((cx - iw / 2 / scale) / block) * block; sx(gx) <= MM.left + iw; gx += block) {
+      if (sx(gx) >= MM.left) el('line', { x1: sx(gx), x2: sx(gx), y1: MM.top, y2: MM.top + ih, class: 'viz-grid' }, g);
     }
-    for (let gy = Math.ceil((cy - f.ih / 2 / scale) / block) * block; sy(gy) <= M.top + f.ih; gy += block) {
-      if (sy(gy) >= M.top) el('line', { x1: M.left, x2: M.left + f.iw, y1: sy(gy), y2: sy(gy), class: 'viz-grid' }, g);
+    for (let gy = Math.ceil((cy - ih / 2 / scale) / block) * block; sy(gy) <= MM.top + ih; gy += block) {
+      if (sy(gy) >= MM.top) el('line', { x1: MM.left, x2: MM.left + iw, y1: sy(gy), y2: sy(gy), class: 'viz-grid' }, g);
     }
-    const note = el('text', { x: M.left + f.iw, y: f.H - 8, 'text-anchor': 'end', class: 'viz-tick' }, g);
+    const note = el('text', { x: MM.left + iw, y: H - 8, 'text-anchor': 'end', class: 'viz-tick' }, g);
     note.textContent = `${block} m`;
-    const dots = [];
+
+    const hover = [];   // {X, Y, m, color, value, label}
+    // driven line, one polyline per segment (never drawn across a respawn)
+    for (const seg of path) {
+      let d = '';
+      for (let i = 0; i < seg.length; i++) d += `${i ? 'L' : 'M'}${sx(seg[i].x).toFixed(1)},${sy(seg[i].z).toFixed(1)}`;
+      el('path', { d, class: 'viz-path' }, g);
+    }
+    // CP marks with their number
+    for (const mk of marks) {
+      const X = sx(mk.x), Y = sy(mk.z);
+      const m = el('rect', { x: X - 4, y: Y - 4, width: 8, height: 8, class: 'viz-mark' }, g);
+      const t = el('text', { x: X + 7, y: Y - 6, class: 'viz-mark-label' }, g);
+      t.textContent = mk.finish ? 'Finish' : String(mk.cp);
+      hover.push({ X, Y, m, value: mk.finish ? 'Finish' : `CP ${mk.cp}` });
+    }
+    if (path.length && path[0].length) {
+      const X = sx(path[0][0].x), Y = sy(path[0][0].z);
+      const m = el('path', { d: `M${X},${Y - 7}L${X + 6},${Y + 4}L${X - 6},${Y + 4}Z`, class: 'viz-start' }, g);
+      hover.push({ X, Y, m, value: 'Start' });
+    }
     for (const s of series) {
       for (const p of s.points) {
         const X = sx(p.x), Y = sy(p.y);
         const m = s.shape === 'diamond'
           ? el('path', { d: `M${X},${Y - 6}L${X + 6},${Y}L${X},${Y + 6}L${X - 6},${Y}Z`, fill: s.color, class: 'viz-dot' }, g)
           : el('circle', { cx: X, cy: Y, r: 5, fill: s.color, class: 'viz-dot' }, g);
-        dots.push({ X, Y, s, p, m });
+        hover.push({ X, Y, m, color: s.color, value: p.info, label: s.name });
       }
     }
-    // nearest-point hover layer
-    const hit = el('rect', { x: M.left, y: M.top, width: f.iw, height: f.ih, fill: 'transparent' }, f.svg);
+    // nearest-point hover layer (dots last, so they win ties over the marks beneath them)
+    const hit = el('rect', { x: MM.left, y: MM.top, width: iw, height: ih, fill: 'transparent' }, f.svg);
     let cur = null;
     hit.addEventListener('pointermove', ev => {
       const r = f.svg.getBoundingClientRect();
       const px = ev.clientX - r.left, py = ev.clientY - r.top;
       let best = null, bd = 24 * 24;
-      for (const d of dots) { const dd = (d.X - px) ** 2 + (d.Y - py) ** 2; if (dd < bd) { bd = dd; best = d; } }
+      for (const d of hover) { const dd = (d.X - px) ** 2 + (d.Y - py) ** 2; if (dd <= bd) { bd = dd; best = d; } }
       if (cur && cur !== best) cur.m.classList.remove('is-hover');
       cur = best;
       if (!best) { hideTip(); return; }
       best.m.classList.add('is-hover');
-      showTip(ev.clientX, ev.clientY, [{ color: best.s.color, value: best.p.info, label: best.s.name }]);
+      showTip(ev.clientX, ev.clientY, [{ color: best.color, value: best.value, label: best.label }]);
     });
     hit.addEventListener('pointerleave', () => { if (cur) cur.m.classList.remove('is-hover'); cur = null; hideTip(); });
   }

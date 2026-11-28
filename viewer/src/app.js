@@ -467,15 +467,26 @@
 
   function positionsPanel(d) {
     const p = panel('Reset and respawn positions', true);
-    if (!d.positions.length) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    const path = d.path;
+    if (!d.positions.length && !path) { p.append(h('p', { class: 'none' }, '–')); return p; }
     const resets = d.positions.filter(q => q.kind === 'reset');
     const resp = d.positions.filter(q => q.kind === 'respawn');
     const info = q => `run ${q.run_id}, CP ${q.cp ?? '–'}${q.speed != null ? `, ${Math.round(q.speed)} km/h` : ''}`;
-    p.append(legend([{ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' }]));
+    const keys = [];
+    if (path) {
+      const which = path.finished && path.finishMs != null ? `best finish ${race(path.finishMs)}`
+        : `furthest run, ${path.maxCp > 0 ? `CP ${path.maxCp}` : 'no CP'}`;
+      keys.push({ label: `Driven line (${which})`, color: 'var(--muted-series)', kind: 'line' });
+    }
+    if (d.marks.length) keys.push({ label: 'CP', color: 'var(--series-4)', kind: 'square' });
+    if (path) keys.push({ label: 'Start', color: 'var(--series-3)', kind: 'up' });
+    keys.push({ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' });
+    p.append(legend(keys));
+    const marks = d.marks.map(m => ({ cp: m.cp, x: m.x, z: m.z, finish: !!m.is_finish }));
     chartBox(p, box => C.mapScatter(box, [
       { name: 'Reset', color: 'var(--series-1)', shape: 'circle', points: resets.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
       { name: 'Respawn', color: 'var(--series-2)', shape: 'diamond', points: resp.map(q => ({ x: q.x, y: q.z, info: info(q) })) },
-    ], { height: 380 }));
+    ], { path: path ? path.segments : [], marks }));
     p.append(dataDetails([
       { label: 'Type', get: q => q.kind }, { label: 'Run', r: true, get: q => q.run_id }, { label: 'CP', r: true, get: q => q.cp ?? '–' },
       { label: 'x', r: true, get: q => q.x.toFixed(1) }, { label: 'z', r: true, get: q => q.z.toFixed(1) },

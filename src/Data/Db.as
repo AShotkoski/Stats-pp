@@ -31,6 +31,8 @@ namespace Db {
     const string SQL_LAST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id DESC LIMIT 1";
     // all zones of the most recent fetch, in API order (World, continent, country, region)
     const string SQL_LATEST_RANKS = "SELECT position, COALESCE(score, requested_score, -1) AS sc FROM ranks WHERE map_uid = ? AND fetched_at = (SELECT MAX(fetched_at) FROM ranks WHERE map_uid = ?) AND run_id = (SELECT run_id FROM ranks WHERE map_uid = ? ORDER BY fetched_at DESC, run_id DESC LIMIT 1) ORDER BY rowid";
+    const string SQL_PATH_GET = "SELECT finished, COALESCE(finish_ms, -1) AS fin, COALESCE(max_cp, 0) AS cp, COALESCE(distance, 0.0) AS dist FROM map_paths WHERE map_uid = ?";
+    const string SQL_PATH_PUT = "INSERT OR REPLACE INTO map_paths (map_uid, run_id, finished, finish_ms, max_cp, distance, step, n, updated_at, points) VALUES (?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?, ?, ?)";
     const string SQL_RANK_INSERT = "INSERT INTO ranks (run_id, map_uid, fetched_at, requested_score, score, zone_id, zone_name, position, length) VALUES (?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?)";
 
     const string SQL_EVENTS_HEAD = "INSERT INTO events (run_id, seq, type, cp, lap, race_ms, speed, front_speed, x, y, z) VALUES ";
@@ -255,12 +257,17 @@ namespace Db {
         return s;
     }
 
-    // Run end: one transaction with the run, its events, the session timers and
-    // the map's CP/lap layout (once MLFeed knows it).
-    int64 WriteRun(int64 sid, const string &in uid, RunTracker@ r, int64 wallMs, int64 activeMs, int64 stamp, int cpsPerLap, int laps) {
+    // Run end: one transaction with the run, its events, the session timers,
+    // the map's CP/lap layout (once MLFeed knows it) and, when withPath, the run's driven line.
+    int64 WriteRun(int64 sid, const string &in uid, RunTracker@ r, int64 wallMs, int64 activeMs, int64 stamp, int cpsPerLap, int laps, bool withPath, bool &out pathWritten) {
+        pathWritten = false;
         if (!ok || sid < 0) return -1;
         bool inTx = false;
         try {
+            uint pathN = 0;
+            string pathPoints;
+            if (withPath) pathPoints = r.path.Encode(pathN);
+            bool putPath = withPath && pathN >= 2;
             db.Execute("BEGIN");
             inTx = true;
             {
@@ -324,7 +331,23 @@ namespace Db {
                 st.Bind(3, uid);
                 st.Execute();
             }
+            if (putPath) {
+                bool fin = r.endReason == END_FINISH && r.finishMs != NULL_INT;
+                auto st = db.Prepare(SQL_PATH_PUT);
+                st.Bind(1, uid);
+                st.Bind(2, runId);
+                st.Bind(3, int64(fin ? 1 : 0));
+                st.Bind(4, int64(fin ? r.finishMs : NULL_INT));
+                st.Bind(5, int64(r.maxCp));
+                st.Bind(6, double(r.distance));
+                st.Bind(7, double(r.path.step));
+                st.Bind(8, int64(pathN));
+                st.Bind(9, stamp);
+                st.Bind(10, pathPoints);
+                st.Execute();
+            }
             db.Execute("COMMIT");
+            pathWritten = putPath;
             return runId;
         } catch {
             Fail("WriteRun", getExceptionInfo());
@@ -361,6 +384,17 @@ namespace Db {
             auto st = db.Prepare(SQL_BEST_NORESP);
             st.Bind(1, uid);
             if (st.NextRow()) h.bestNoRespMs = st.GetColumnInt64("b");
+        }
+        {
+            auto st = db.Prepare(SQL_PATH_GET);
+            st.Bind(1, uid);
+            if (st.NextRow()) {
+                h.hasPath = true;
+                h.pathFinished = st.GetColumnInt64("finished") != 0;
+                h.pathFinishMs = st.GetColumnInt64("fin");
+                h.pathMaxCp = st.GetColumnInt64("cp");
+                h.pathDistance = st.GetColumnDouble("dist");
+            }
         }
         {
             auto st = db.Prepare(SQL_LATEST_RANKS);

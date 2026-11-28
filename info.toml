@@ -2,7 +2,7 @@
 name     = "Stats++"
 author   = "Kazloryn"
 category = "Overlay"
-version  = "0.5.0"
+version  = "0.6.0"
 
 [script]
 dependencies = ["MLHook", "MLFeedRaceData", "VehicleState", "NadeoServices"]

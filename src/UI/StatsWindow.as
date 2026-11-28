@@ -49,6 +49,11 @@ namespace StatsWindow {
 
     // accent for toggle buttons that are on
     vec4 NORESP_COLOR = vec4(0.95f, 0.55f, 0.20f, 1.0f);   // PB plot: no-respawn markers
+    vec4 PATH_COLOR = vec4(0.62f, 0.66f, 0.72f, 0.55f);    // positions plot: driven line
+    vec4 CP_COLOR = vec4(0.90f, 0.75f, 0.25f, 1.0f);       // positions plot: CP markers
+    vec4 START_COLOR = vec4(0.25f, 0.75f, 0.52f, 1.0f);    // positions plot: start
+    vec4 RESET_COLOR = vec4(0.200f, 0.549f, 0.929f, 1.0f); // positions plot: resets (viewer --series-1 #338ced)
+    vec4 RESPAWN_COLOR = vec4(0.906f, 0.400f, 0.141f, 1.0f); // positions plot: respawns (viewer --series-2 #e76624)
     vec4 ON = vec4(0.16f, 0.45f, 0.82f, 1.0f);
     vec4 ON_HOVER = vec4(0.22f, 0.53f, 0.90f, 1.0f);
 
@@ -820,17 +825,32 @@ namespace StatsWindow {
         }
 
         UI::Text("Reset and respawn positions");
+        if (map.posCaption.Length > 0) UI::TextDisabled(map.posCaption);
         if (map.posOk) {
             int flags = Plots::FLAGS_STATIC | UI::Plot::PlotFlags::Equal;
             if (UI::Plot::BeginPlot("##statspp_positions", vec2(-1, Plots::Height(360)), flags)) {
                 Plots::SetupAxis(UI::Plot::Axis::X1, map.posX);
-                Plots::SetupAxis(UI::Plot::Axis::Y1, map.posY);
+                // z grows downwards, as in the viewer
+                Plots::SetupAxis(UI::Plot::Axis::Y1, map.posY, UI::Plot::AxisFlags::Invert);
+                // one label for every segment: one legend entry and colour
+                for (uint i = 0; i < map.posPath.Length; i++) {
+                    UI::Plot::SetNextLineStyle(PATH_COLOR, 1.5f);
+                    UI::Plot::PlotLine("Driven line", @map.posPath[i].xs, @map.posPath[i].ys);
+                }
+                if (map.posCps.xs.Length > 0) {
+                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Square, 4.0f, CP_COLOR, 1.0f, CP_COLOR);
+                    UI::Plot::PlotScatter("CP", @map.posCps.xs, @map.posCps.ys);
+                }
+                if (map.posStart.xs.Length > 0) {
+                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Up, 6.0f, START_COLOR, 1.0f, START_COLOR);
+                    UI::Plot::PlotScatter("Start", @map.posStart.xs, @map.posStart.ys);
+                }
                 if (map.posResets.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f);
+                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Circle, 4.0f, RESET_COLOR, 1.0f, RESET_COLOR);
                     UI::Plot::PlotScatter("Reset", @map.posResets.xs, @map.posResets.ys);
                 }
                 if (map.posRespawns.xs.Length > 0) {
-                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Diamond, 5.0f);
+                    UI::Plot::SetNextMarkerStyle(UI::Plot::Marker::Diamond, 5.0f, RESPAWN_COLOR, 1.0f, RESPAWN_COLOR);
                     UI::Plot::PlotScatter("Respawn", @map.posRespawns.xs, @map.posRespawns.ys);
                 }
                 UI::Plot::EndPlot();

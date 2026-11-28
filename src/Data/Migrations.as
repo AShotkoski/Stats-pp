@@ -75,5 +75,10 @@ CREATE TEMP TABLE nr_lost AS SELECT n.run_id AS run_id, CASE WHEN n.cp = 0 THEN 
 UPDATE runs SET no_respawn_ms = finish_ms - (SELECT CASE WHEN COUNT(*) = COUNT(l.lost) THEN COALESCE(SUM(l.lost), 0) END FROM nr_lost l WHERE l.run_id = runs.id) WHERE end_reason = 'finish' AND finish_ms IS NOT NULL;
 DROP TABLE nr_cp;
 DROP TABLE nr_lost
+""",
+// v7: driven line of the best run so far, one row per map (points: "x,y,z" joined by ';', segments by '|')
+"""
+CREATE TABLE map_paths (map_uid TEXT PRIMARY KEY, run_id INT, finished INT NOT NULL, finish_ms INT,
+                        max_cp INT, distance REAL, step REAL, n INT, updated_at INT, points TEXT NOT NULL)
 """
 };

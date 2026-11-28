@@ -5,6 +5,23 @@ class TextRow {
     array<string> c;
 }
 
+// x/z bounds of the top-down plot's points
+class PosBounds {
+    uint n = 0;
+    double x0 = 0;
+    double x1 = 0;
+    double z0 = 0;
+    double z1 = 0;
+
+    void Add(double x, double z) {
+        if (n == 0 || x < x0) x0 = x;
+        if (n == 0 || x > x1) x1 = x;
+        if (n == 0 || z < z0) z0 = z;
+        if (n == 0 || z > z1) z1 = z;
+        n++;
+    }
+}
+
 // Map-list columns (ids are stored in settings: keep the numbers stable).
 const int COL_NAME = 0;
 const int COL_AUTHOR = 1;
@@ -107,6 +124,10 @@ class MapData {
     bool posOk = false;
     PlotSeries@ posResets = PlotSeries();
     PlotSeries@ posRespawns = PlotSeries();
+    array<PlotSeries@> posPath;             // driven line, one series per segment (x, z)
+    PlotSeries@ posCps = PlotSeries();      // mean CP / finish positions, lap 1
+    PlotSeries@ posStart = PlotSeries();    // first point of the driven line
+    string posCaption;                      // which run the line is from
     PlotAxis@ posX = PlotAxis();
     PlotAxis@ posY = PlotAxis();
 
@@ -132,6 +153,8 @@ namespace StatsData {
     const string SQL_W_RESETS_BY_CP = "SELECT max_cp AS cp, COUNT(*) AS n FROM runs WHERE map_uid = ? AND end_reason = 'reset' GROUP BY max_cp ORDER BY max_cp";
     const string SQL_W_RESPAWNS_BY_CP = "SELECT e.cp AS cp, COUNT(*) AS n FROM events e JOIN runs r ON r.id = e.run_id WHERE r.map_uid = ? AND e.type = 'respawn' AND e.cp IS NOT NULL GROUP BY e.cp ORDER BY e.cp";
     const string SQL_W_POSITIONS = "SELECT r.end_x AS x, r.end_z AS z, 0 AS kind FROM runs r WHERE r.map_uid = ? AND r.end_reason = 'reset' AND r.end_x IS NOT NULL AND r.end_z IS NOT NULL UNION ALL SELECT e.x, e.z, 1 FROM events e JOIN runs r ON r.id = e.run_id WHERE r.map_uid = ? AND e.type = 'respawn' AND e.x IS NOT NULL AND e.z IS NOT NULL";
+    const string SQL_W_PATH = "SELECT finished, COALESCE(finish_ms, -1) AS fin, COALESCE(max_cp, 0) AS cp, points FROM map_paths WHERE map_uid = ?";
+    const string SQL_W_CP_POS = "SELECT e.cp AS cp, AVG(e.x) AS x, AVG(e.z) AS z FROM events e JOIN runs r ON r.id = e.run_id WHERE r.map_uid = ? AND e.type IN ('cp','finish') AND e.x IS NOT NULL AND e.z IS NOT NULL AND (e.lap IS NULL OR e.lap = 1) GROUP BY e.cp ORDER BY e.cp";
     const string SQL_W_SESSIONS = "SELECT s.started_at AS started_at, COALESCE(s.mode, '') AS mode, COALESCE(s.game_mode, '') AS gm, COALESCE(s.server_name, '') AS srv, COALESCE(s.wall_ms, 0) AS wall, COALESCE(s.active_ms, 0) AS active, COALESCE(c.runs, 0) AS runs, COALESCE(c.fin, 0) AS fin FROM sessions s LEFT JOIN (SELECT session_id, COUNT(*) AS runs, SUM(end_reason = 'finish') AS fin FROM runs WHERE map_uid = ? GROUP BY session_id) c ON c.session_id = s.id WHERE s.map_uid = ? ORDER BY s.started_at DESC, s.id DESC";
 
     const uint ROWS_PER_YIELD = 200;
@@ -661,36 +684,91 @@ namespace StatsData {
             PerfYield();
             if (token != mapToken) return;
 
-            // top-down positions
+            // top-down positions: reset / respawn dots, the stored driven line and the CP markers
             {
-                auto st = Db::db.Prepare(SQL_W_POSITIONS);
-                st.Bind(1, uid);
-                st.Bind(2, uid);
-                double x0 = 0, x1 = 0, z0 = 0, z1 = 0;
-                uint n = 0;
-                while (st.NextRow()) {
-                    double x = st.GetColumnDouble("x");
-                    double z = st.GetColumnDouble("z");
-                    if (st.GetColumnInt64("kind") == 0) {
-                        d.posResets.xs.InsertLast(float(x));
-                        d.posResets.ys.InsertLast(float(z));
-                    } else {
-                        d.posRespawns.xs.InsertLast(float(x));
-                        d.posRespawns.ys.InsertLast(float(z));
+                PosBounds@ b = PosBounds();
+                uint dots = 0;
+                {
+                    auto st = Db::db.Prepare(SQL_W_POSITIONS);
+                    st.Bind(1, uid);
+                    st.Bind(2, uid);
+                    while (st.NextRow()) {
+                        double x = st.GetColumnDouble("x");
+                        double z = st.GetColumnDouble("z");
+                        if (st.GetColumnInt64("kind") == 0) {
+                            d.posResets.xs.InsertLast(float(x));
+                            d.posResets.ys.InsertLast(float(z));
+                        } else {
+                            d.posRespawns.xs.InsertLast(float(x));
+                            d.posRespawns.ys.InsertLast(float(z));
+                        }
+                        b.Add(x, z);
+                        dots++;
                     }
-                    if (n == 0 || x < x0) x0 = x;
-                    if (n == 0 || x > x1) x1 = x;
-                    if (n == 0 || z < z0) z0 = z;
-                    if (n == 0 || z > z1) z1 = z;
-                    n++;
                 }
-                d.posOk = n >= 2;
+                {
+                    auto st = Db::db.Prepare(SQL_W_CP_POS);
+                    st.Bind(1, uid);
+                    while (st.NextRow()) {
+                        double x = st.GetColumnDouble("x");
+                        double z = st.GetColumnDouble("z");
+                        d.posCps.xs.InsertLast(float(x));
+                        d.posCps.ys.InsertLast(float(z));
+                        b.Add(x, z);
+                    }
+                }
+                string points;
+                string caption;
+                {
+                    auto st = Db::db.Prepare(SQL_W_PATH);
+                    st.Bind(1, uid);
+                    if (st.NextRow()) {
+                        points = st.GetColumnString("points");
+                        if (st.GetColumnInt64("finished") != 0) caption = "Line: best finish " + Fmt::Race(st.GetColumnInt64("fin"));
+                        else {
+                            int64 cp = st.GetColumnInt64("cp");
+                            caption = "Line: furthest run (" + (cp > 0 ? "CP " + cp : "no CP") + ")";
+                        }
+                    }
+                }
+                PerfYield();
+                if (token != mapToken) return;
+                // "x,y,z;x,y,z|x,y,z;..." (see PathBuf::Encode)
+                if (points.Length > 0) {
+                    auto segs = points.Split("|");
+                    uint parsed = 0;
+                    for (uint s = 0; s < segs.Length; s++) {
+                        auto pts = segs[s].Split(";");
+                        PlotSeries@ line = PlotSeries();
+                        for (uint k = 0; k < pts.Length; k++) {
+                            auto c = pts[k].Split(",");
+                            if (c.Length < 3) continue;
+                            float x = Text::ParseFloat(c[0]);
+                            float z = Text::ParseFloat(c[2]);
+                            line.xs.InsertLast(x);
+                            line.ys.InsertLast(z);
+                            b.Add(x, z);
+                            parsed++;
+                            if (parsed % 512 == 0) {
+                                PerfYield();
+                                if (token != mapToken) return;
+                            }
+                        }
+                        if (line.xs.Length >= 2) d.posPath.InsertLast(line);
+                    }
+                }
+                if (d.posPath.Length > 0) {
+                    d.posStart.xs.InsertLast(d.posPath[0].xs[0]);
+                    d.posStart.ys.InsertLast(d.posPath[0].ys[0]);
+                    d.posCaption = caption;
+                }
+                d.posOk = d.posPath.Length > 0 || dots >= 2;
                 if (d.posOk) {
                     // equal scale: both axes span the larger range, in whole blocks of 32 m
-                    double span = Math::Max(float(x1 - x0), float(z1 - z0));
+                    double span = Math::Max(float(b.x1 - b.x0), float(b.z1 - b.z0));
                     if (span < 64) span = 64;
                     span *= 1.15;
-                    double cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+                    double cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
                     Ticks::Int(cx - span / 2, cx + span / 2, d.posX, 32);
                     Ticks::Int(cz - span / 2, cz + span / 2, d.posY, 32);
                 }
