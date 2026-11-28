@@ -31,7 +31,9 @@ namespace Db {
     const string SQL_LAST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id DESC LIMIT 1";
     // all zones of the most recent fetch, in API order (World, continent, country, region)
     const string SQL_LATEST_RANKS = "SELECT position, COALESCE(score, requested_score, -1) AS sc FROM ranks WHERE map_uid = ? AND fetched_at = (SELECT MAX(fetched_at) FROM ranks WHERE map_uid = ?) AND run_id = (SELECT run_id FROM ranks WHERE map_uid = ? ORDER BY fetched_at DESC, run_id DESC LIMIT 1) ORDER BY rowid";
-    const string SQL_PATH_GET = "SELECT finished, COALESCE(finish_ms, -1) AS fin, COALESCE(max_cp, 0) AS cp, COALESCE(distance, 0.0) AS dist FROM map_paths WHERE map_uid = ?";
+    const string SQL_PATH_GET = "SELECT finished, COALESCE(finish_ms, -1) AS fin FROM map_paths WHERE map_uid = ?";
+    // track length for the driven line: shortest finished run, all / without respawns
+    const string SQL_TRACK_LENGTH = "SELECT COALESCE(MIN(distance), -1.0) AS d, COALESCE(MIN(CASE WHEN respawns = 0 THEN distance END), -1.0) AS dc FROM runs WHERE map_uid = ? AND end_reason = 'finish' AND distance > 0";
     const string SQL_PATH_PUT = "INSERT OR REPLACE INTO map_paths (map_uid, run_id, finished, finish_ms, max_cp, distance, step, n, updated_at, points) VALUES (?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?, ?, ?)";
     const string SQL_RANK_INSERT = "INSERT INTO ranks (run_id, map_uid, fetched_at, requested_score, score, zone_id, zone_name, position, length) VALUES (?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?)";
 
@@ -392,8 +394,14 @@ namespace Db {
                 h.hasPath = true;
                 h.pathFinished = st.GetColumnInt64("finished") != 0;
                 h.pathFinishMs = st.GetColumnInt64("fin");
-                h.pathMaxCp = st.GetColumnInt64("cp");
-                h.pathDistance = st.GetColumnDouble("dist");
+            }
+        }
+        {
+            auto st = db.Prepare(SQL_TRACK_LENGTH);
+            st.Bind(1, uid);
+            if (st.NextRow()) {
+                h.minFinDist = st.GetColumnDouble("d");
+                h.minCleanDist = st.GetColumnDouble("dc");
             }
         }
         {

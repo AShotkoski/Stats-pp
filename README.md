@@ -1,4 +1,4 @@
-# Stats++ (0.7.1)
+# Stats++ (0.8.0)
 
 Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
 stats into SQLite, shows a small HUD and a stats window, and comes with an offline web viewer (`viewer/`).
@@ -24,14 +24,16 @@ stats into SQLite, shows a small HUD and a stats window, and comes with an offli
 - **Events** for each run: every CP (race time, lap, speed and front speed in km/h, and from 0.6.0 the car's
   position), every respawn (CP, race time, position and speed just before the teleport) and the finish
   (with its position from 0.6.0).
-- **Driven line** of each map, from the best run so far: the car's path, one point every 4 m (the step
-  doubles when the 2048-point buffer is full), split into segments at every respawn so no line crosses a
-  teleport. Points are taken only while the race clock runs. Finished beats unfinished, then the lower
-  finish time; among unfinished runs the higher CP, then the longer distance (at least 50 m). A run picked
-  up with its clock already running (plugin loaded mid-run) is never used. Recorded in memory and written
-  in the run's transaction, only when it replaces the stored line. Setting *General > Record driven line*
-  (default on): off, nothing is sampled or written, and a run during which it was off at any moment is
-  never stored; stored lines are still drawn.
+- **Driven line** of each map, from its fastest finish: the car's path, split into segments at every
+  respawn so no line crosses a teleport, taken only while the race clock runs. Track length L = the
+  shortest distance of a finished run of the map (optionally of finishes without respawns), loaded on map
+  enter and updated after each finish. Each run gets step = L / points per track (at least 0.5 m) and room
+  for points per track + extra points, both fixed at the run's start. Without L nothing is recorded, so the
+  first finish on a map has no line. A full buffer stops recording and that run is not kept; so is a run
+  picked up with its clock already running (plugin loaded mid-run) or one during which recording was off
+  at any moment. A finish replaces the stored line when there is none, when the stored one is from an
+  unfinished run (0.6 / 0.7 kept those; they are still drawn until replaced) or when it is faster. Recorded
+  in memory and written in the run's transaction, only when it replaces the stored line.
 - **Maps**: name, author, medal times, CPs per lap, laps, first/last seen, game PB at the first visit.
 - **Ranks**: leaderboard position after a finish, one row per zone (World, continent, country, region).
 - **Hidden flag and tags** per map (set in the stats window, see below).
@@ -57,11 +59,12 @@ editor. Online-only rules:
 
 | Category | Setting | Default |
 |---|---|---|
-| General | Enabled; Track online play; Hide new maps automatically; Record driven line; Hide HUD when the game UI is hidden; Lock HUD position; HUD: show session value next to total; HUD: show map name | on; on; off; on; on; off; off; off |
+| General | Enabled; Track online play; Hide new maps automatically; Hide HUD when the game UI is hidden; Lock HUD position; HUD: show session value next to total; HUD: show map name | on; on; off; on; off; off; off |
 | Overlay (own tab) | One line per HUD row with **Always** / **F3 only** / **Hidden** buttons | time on map and driving time Always, the rest F3 only |
 | Format | Timer decimals (0-3); Finish time decimals (0-3: PB, first / last / average finish, rank time); Always show hours on HUD timers; Show HUD row labels; Show date of first finish; Rank row zone (World / Continent / Country / Region); HUD background opacity; HUD font size; HUD label colour; HUD value colour; HUD outline (Off / Window / Each row) with colour, width and opacity | 0; 3; off; on; on; World; 0.85; 16; light grey; white; Off |
 | Leaderboard | Fetch leaderboard position: `Off`, `PBsOnly`, `EveryFinish` (one background request per finish / PB) | EveryFinish |
 | Driving time | Idle speed; Idle delay (seconds) | 2; 5 |
+| Driven line | Record driven line; Points per track (50-2000); Extra points (0-2000); Track length from no-respawn finishes only | on; 500; 150; off |
 | Storage | Disk save interval (seconds, 0 = off): timers are always saved when a run ends, when you leave the map and when the plugin unloads; the interval only adds saves in between. At 0 a crash loses at most the timer time since the last run ended; runs are never lost | 60 |
 | Debug | Debug logging; Performance monitor | off; off |
 
@@ -141,8 +144,9 @@ CREATE TABLE map_paths (map_uid TEXT PRIMARY KEY, run_id INT, finished INT NOT N
 ```
 
 `map_paths.points`: segments separated by `|`, points by `;`, each point `x,y,z` in metres with one
-decimal (`512.3,40.0,611.8;516.1,40.0,612.0|...`); `step` is the final point spacing, `n` the number of
-points. Segments of a single point are left out.
+decimal (`512.3,40.0,611.8;516.1,40.0,612.0|...`); `step` is the point spacing of that run (from
+0.8.0 the track length / points per track; before, the final spacing of a 4 m step that doubled when full),
+`n` the number of points. Segments of a single point are left out.
 
 Migrations: v1 -> v2 adds `runs.ended_at`, `ranks` and removes zero-length `leave` runs; v2 -> v3 adds the
 run and session columns above (NULL for older rows) and removes idle `leave` runs written by 0.1/0.2

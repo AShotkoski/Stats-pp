@@ -60,12 +60,13 @@ class MapHistory {
     array<int64> zonePos;       // latest known position per zone
     array<int64> zoneScore;     // the time that position belongs to
     uint rankNonce = 0;         // bumped on every rank update (overlay change detection)
-    // run of the stored driven line (map_paths)
+    // run of the stored driven line (map_paths; 0.6/0.7 also stored unfinished runs)
     bool hasPath = false;
     bool pathFinished = false;
     int64 pathFinishMs = -1;
-    int64 pathMaxCp = 0;
-    double pathDistance = 0;
+    // track length = shortest distance of a finished run, all / without respawns (-1 = none yet)
+    double minFinDist = -1;
+    double minCleanDist = -1;
 
     MapHistory() { Clear(); }
 
@@ -78,30 +79,39 @@ class MapHistory {
         zoneScore.Resize(NB_ZONES);
         for (uint i = 0; i < NB_ZONES; i++) { zonePos[i] = -1; zoneScore[i] = -1; }
         rankNonce++;
-        hasPath = false; pathFinished = false; pathFinishMs = -1; pathMaxCp = 0; pathDistance = 0;
+        hasPath = false; pathFinished = false; pathFinishMs = -1;
+        minFinDist = -1; minCleanDist = -1;
     }
 
     int64 AvgFinishMs() { return finCount > 0 ? finSum / finCount : int64(-1); }
 
-    // The ended run's path replaces the stored one: finished beats unfinished, then the lower finish
-    // time; among unfinished runs the higher CP, then the longer distance. Unfinished runs need 50 m.
+    // Track length for the driven line (setting: no-respawn finishes only), 0 when unknown.
+    float TrackLength() {
+        double v = S_PathCleanLength ? minCleanDist : minFinDist;
+        return v > 0 ? float(v) : 0.0f;
+    }
+
+    // After a finish (in memory; loaded on map enter).
+    void AddFinishDistance(RunTracker@ r) {
+        if (r.endReason != END_FINISH || r.distance <= 0) return;
+        double d = r.distance;
+        if (minFinDist < 0 || d < minFinDist) minFinDist = d;
+        if (r.respawns == 0 && (minCleanDist < 0 || d < minCleanDist)) minCleanDist = d;
+    }
+
+    // The ended run's path replaces the stored one: only a finish recorded from the start that did not
+    // overflow, and it beats no line, a line from an unfinished run (0.6/0.7 data) or a slower finish.
     bool PathBeats(RunTracker@ r) {
-        if (!S_RecordPath || !r.pathFromStart || r.path.count < 2) return false;
-        bool fin = r.endReason == END_FINISH && r.finishMs != NULL_INT;
-        if (!fin && r.distance < 50.0f) return false;
-        if (!hasPath) return true;
-        if (pathFinished) return fin && (pathFinishMs < 0 || int64(r.finishMs) < pathFinishMs);
-        if (fin) return true;
-        if (int64(r.maxCp) != pathMaxCp) return int64(r.maxCp) > pathMaxCp;
-        return double(r.distance) > pathDistance;
+        if (!S_RecordPath || !r.pathFromStart || r.path.overflow || r.path.count < 2) return false;
+        if (r.endReason != END_FINISH || r.finishMs == NULL_INT) return false;
+        if (!hasPath || !pathFinished) return true;
+        return pathFinishMs < 0 || int64(r.finishMs) < pathFinishMs;
     }
 
     void SetPath(RunTracker@ r) {
         hasPath = true;
-        pathFinished = r.endReason == END_FINISH && r.finishMs != NULL_INT;
-        pathFinishMs = pathFinished ? int64(r.finishMs) : int64(-1);
-        pathMaxCp = r.maxCp;
-        pathDistance = r.distance;
+        pathFinished = true;
+        pathFinishMs = r.finishMs;
     }
 }
 
@@ -275,6 +285,7 @@ class MapSession {
             writtenActive = timers.activeMs;
         }
         if (pathWritten) hist.SetPath(r);
+        hist.AddFinishDistance(r);  // after the path decision: the next run's step uses it
 
         if (r.endReason == END_FINISH && r.finishMs != NULL_INT) {
             hist.finCount++;

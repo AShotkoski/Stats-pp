@@ -70,6 +70,7 @@ class RunTracker {
     EventBuf@ ev = EventBuf();
     PathBuf@ path = PathBuf();
     bool pathFromStart = false; // false for a run adopted with its clock already running (path starts mid-map)
+    bool pathOn = false;        // this run records a path: recording on and the track length known at BeginRun
     // NoRespawnMs scratch, per CP index; grown only when a run has more CPs than any before
     array<int> nrSplit;
     array<int> nrResp;
@@ -83,6 +84,7 @@ class RunTracker {
         pendingStart = false;
         ev.Clear();
         path.Clear();
+        pathOn = false;
     }
 
     void BeginRun() {
@@ -98,7 +100,16 @@ class RunTracker {
         runActiveMs = 0;
         distance = 0;
         ev.Clear();
-        path.Clear();
+        // driven line: step = track length / points per track, fixed for the run (settings apply per run)
+        float len = g_map.hist.TrackLength();
+        pathOn = S_RecordPath && len > 0;
+        if (pathOn) {
+            int ppt = Math::Clamp(S_PathPoints, 50, 2000);
+            int extra = Math::Clamp(S_PathExtra, 0, 2000);
+            path.Begin(Math::Max(len / float(ppt), PATH_MIN_STEP), uint(ppt + extra));
+        } else {
+            path.Clear();
+        }
         pathFromStart = true;
         if (S_Debug) trace("[Stats++] run begin, UISequence=" + DebugUISequence());
     }
@@ -112,9 +123,10 @@ class RunTracker {
 
     // Per frame, O(1), after Step. Points are stored only while the run's clock runs: the new StartTime
     // can arrive before the teleport back to the start, so the countdown frames would otherwise store
-    // the previous run's last position as the first point. Setting off: a run that misses any frame is
-    // never stored (BeginRun sets pathFromStart again).
+    // the previous run's last position as the first point. No track length or recording off at BeginRun:
+    // one test. Recording switched off mid-run: that run is never stored (BeginRun sets pathFromStart again).
     void FeedPath(VehicleSampler@ vs) {
+        if (!pathOn) return;
         if (!S_RecordPath) {
             pathFromStart = false;
             return;

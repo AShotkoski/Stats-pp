@@ -33,9 +33,6 @@ bool S_TrackOnline = true;
 [Setting category="General" name="Hide new maps automatically" description="Maps seen for the first time start hidden in the stats window and the viewer. Tracking and the HUD are not affected."]
 bool S_HideNewMaps = false;
 
-[Setting category="General" name="Record driven line" description="Record the car's path during each run and keep the best run's path per map for the positions graph. Off: no path work while driving; stored lines are still shown."]
-bool S_RecordPath = true;
-
 [Setting category="General" name="Hide HUD when the game UI is hidden"]
 bool S_HideWithGameUI = true;
 
@@ -143,6 +140,18 @@ float S_IdleSpeed = 2.0f;
 
 [Setting category="Driving time" name="Idle delay (seconds)" min=0 max=60]
 uint S_IdleDelay = 5;
+
+[Setting category="Driven line" name="Record driven line" description="Record the car's path during each run and keep the path of the fastest finish per map for the positions graph. Nothing is recorded on a map until it has a finish (its track length). Off: no path work while driving; stored lines are still shown."]
+bool S_RecordPath = true;
+
+[Setting category="Driven line" name="Points per track" min=50 max=2000 description="Points over the track length (the shortest recorded finish of the map). Applies from the next run."]
+int S_PathPoints = 500;
+
+[Setting category="Driven line" name="Extra points" min=0 max=2000 description="Headroom for runs longer than the shortest finish (respawns, detours). A run that needs more points is not kept. Applies from the next run."]
+int S_PathExtra = 150;
+
+[Setting category="Driven line" name="Track length from no-respawn finishes only" description="Take the track length only from finishes without respawns. Nothing is recorded on a map until it has one."]
+bool S_PathCleanLength = false;
 
 [Setting category="Storage" name="Disk save interval (seconds, 0 = off)" min=0 max=600 description="Time on map and driving time are always saved when a run ends, when you leave the map and when the plugin unloads; runs themselves are never lost. This interval only adds saves in between. At 0, a game crash loses at most the timer time since the last run ended."]
 uint S_DiskSaveSec = 60;
