@@ -1,0 +1,8 @@
+[meta]
+name     = "Stats++"
+author   = "Kazloryn"
+category = "Overlay"
+version  = "0.4.1"
+
+[script]
+dependencies = ["MLHook", "MLFeedRaceData", "VehicleState", "NadeoServices"]

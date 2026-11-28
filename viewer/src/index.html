@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stats++</title>
+<style>
+/* @inline styles.css */
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#">Stats++</a>
+  <p class="file-status" id="file-status">No database open</p>
+  <div class="file-actions">
+    <button type="button" id="btn-reopen" class="btn" hidden>Reopen stats.db</button>
+    <button type="button" id="btn-refresh" class="btn" hidden>Refresh</button>
+    <button type="button" id="btn-open" class="btn btn-primary">Open stats.db</button>
+    <input type="file" id="file-input" accept=".db,.sqlite,application/octet-stream" hidden>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <section class="empty" id="empty">
+    <h1>Open your stats database</h1>
+    <p>Choose <strong>stats.db</strong> from the plugin's storage folder:</p>
+    <p class="path"><code>C:\Users\&lt;you&gt;\OpenplanetNext\PluginStorage\stats-pp\stats.db</code></p>
+    <p>Or drop the file on this page.</p>
+    <p class="error" id="load-error" hidden></p>
+  </section>
+  <div id="view" hidden></div>
+</main>
+
+<div class="drop-overlay" id="drop-overlay" hidden><p>Drop stats.db to open it</p></div>
+
+<script>
+/* @inline-wasm */
+</script>
+<script>
+/* @inline ../vendor/sql-wasm.js */
+</script>
+<script>
+/* @inline data.js */
+</script>
+<script>
+/* @inline charts.js */
+</script>
+<script>
+/* @inline app.js */
+</script>
+</body>
+</html>

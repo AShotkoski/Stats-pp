@@ -1,0 +1,241 @@
+// Query layer: everything the page shows comes from here. Pure functions over a sql.js Database,
+// so the same code is exercised by the node test.
+const TMSData = (() => {
+  // SQLite's header says WAL (bytes 18/19 = 2); sql.js needs rollback-journal mode (1) to open it.
+  function patchWalHeader(bytes) {
+    const b = new Uint8Array(bytes);
+    if (b.length >= 100 && (b[18] === 2 || b[19] === 2)) { b[18] = 1; b[19] = 1; }
+    return b;
+  }
+
+  function rows(db, sql, params = []) {
+    const st = db.prepare(sql);
+    try {
+      st.bind(params);
+      const out = [];
+      while (st.step()) out.push(st.getAsObject());
+      return out;
+    } finally {
+      st.free();
+    }
+  }
+  const one = (db, sql, params) => rows(db, sql, params)[0] || null;
+
+  function schema(db) {
+    const tables = new Set(rows(db, "SELECT name FROM sqlite_master WHERE type = 'table'").map(r => r.name));
+    const runCols = tables.has('runs') ? new Set(rows(db, 'PRAGMA table_info(runs)').map(r => r.name)) : new Set();
+    const sesCols = tables.has('sessions') ? new Set(rows(db, 'PRAGMA table_info(sessions)').map(r => r.name)) : new Set();
+    const mapCols = tables.has('maps') ? new Set(rows(db, 'PRAGMA table_info(maps)').map(r => r.name)) : new Set();
+    const v = tables.has('meta') ? one(db, "SELECT value FROM meta WHERE key = 'schema_version'") : null;
+    return {
+      version: v ? Number(v.value) : 0,
+      valid: ['maps', 'sessions', 'runs', 'events'].every(t => tables.has(t)),
+      hasEndedAt: runCols.has('ended_at'),
+      hasRanks: tables.has('ranks'),
+      hasRunExtra: runCols.has('active_ms') && runCols.has('distance'),           // v3
+      hasSessionExtra: sesCols.has('game_mode') && sesCols.has('server_name'),    // v3
+      hasHidden: mapCols.has('hidden'),                                          // v4
+      hasTags: tables.has('map_tags'),                                           // v4
+    };
+  }
+
+  // SQL expression for when a run ended (v1 files have no ended_at column).
+  const endedExpr = (s, a = 'r') => s.hasEndedAt
+    ? `COALESCE(${a}.ended_at, ${a}.started_at + ${a}.duration_ms / 1000)`
+    : `(${a}.started_at + ${a}.duration_ms / 1000)`;
+
+  // Medal of the best known time (min of best recorded finish and the game PB at the first visit).
+  function bestKnown(best, gamePb) {
+    const k = [best, gamePb].filter(v => v > 0);
+    return k.length ? Math.min(...k) : null;
+  }
+
+  function tagsByMap(db, s) {
+    const out = new Map();
+    if (!s.hasTags) return out;
+    for (const r of rows(db, 'SELECT map_uid, tag FROM map_tags ORDER BY tag COLLATE NOCASE')) {
+      if (!out.has(r.map_uid)) out.set(r.map_uid, []);
+      out.get(r.map_uid).push(r.tag);
+    }
+    return out;
+  }
+
+  // All maps with their per-map numbers; `hidden` maps are returned separately and are not part of `totals`.
+  function overview(db, s) {
+    const all = rows(db, `SELECT m.uid, m.name, m.author, m.author_time, m.gold_time, m.silver_time, m.bronze_time,
+        m.game_pb_at_first_seen AS game_pb, m.first_seen, m.last_seen, ${s.hasHidden ? 'm.hidden' : '0 AS hidden'},
+        COALESCE(se.wall, 0) AS wall, COALESCE(se.active, 0) AS active, COALESCE(se.sessions, 0) AS sessions, se.last_end,
+        COALESCE(ru.runs, 0) AS runs, COALESCE(ru.finishes, 0) AS finishes, COALESCE(ru.resets, 0) AS resets,
+        COALESCE(ru.respawns, 0) AS respawns, COALESCE(ru.race, 0) AS race, ru.best, ru.last_run
+      FROM maps m
+      LEFT JOIN (SELECT map_uid, SUM(wall_ms) AS wall, SUM(active_ms) AS active, COUNT(*) AS sessions, MAX(ended_at) AS last_end
+                 FROM sessions GROUP BY map_uid) se ON se.map_uid = m.uid
+      LEFT JOIN (SELECT r.map_uid, COUNT(*) AS runs, SUM(r.end_reason = 'finish') AS finishes,
+                        SUM(r.end_reason = 'reset') AS resets, SUM(r.respawns) AS respawns, SUM(r.duration_ms) AS race,
+                        MIN(r.finish_ms) AS best, MAX(${endedExpr(s)}) AS last_run
+                 FROM runs r GROUP BY r.map_uid) ru ON ru.map_uid = m.uid`);
+    const tags = tagsByMap(db, s);
+    for (const m of all) {
+      m.last_played = Math.max(m.last_seen || 0, m.last_end || 0, m.last_run || 0) || null;
+      m.known = bestKnown(m.best, m.game_pb);
+      m.tags = tags.get(m.uid) || [];
+    }
+    const sum = list => ({
+      maps: list.length,
+      wall: list.reduce((a, m) => a + m.wall, 0), active: list.reduce((a, m) => a + m.active, 0),
+      sessions: list.reduce((a, m) => a + m.sessions, 0), race: list.reduce((a, m) => a + m.race, 0),
+      runs: list.reduce((a, m) => a + m.runs, 0), finishes: list.reduce((a, m) => a + m.finishes, 0),
+      resets: list.reduce((a, m) => a + m.resets, 0), respawns: list.reduce((a, m) => a + m.respawns, 0),
+    });
+    const maps = all.filter(m => !m.hidden);
+    const hidden = all.filter(m => m.hidden);
+    return { totals: sum(maps), maps, hidden, hiddenTotals: sum(hidden) };
+  }
+
+  // tag names of a list of maps, case-insensitive, first spelling wins
+  function tagList(maps) {
+    const seen = new Map();
+    for (const m of maps) for (const t of m.tags) if (!seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
+    return [...seen.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  }
+
+  function mapDetail(db, s, uid) {
+    const map = one(db, 'SELECT * FROM maps WHERE uid = ?', [uid]);
+    if (!map) return null;
+    map.hidden = s.hasHidden ? !!map.hidden : false;
+    map.tags = tagsByMap(db, s).get(uid) || [];
+    const p = [uid];
+    const timers = one(db, `SELECT COALESCE(SUM(wall_ms), 0) AS wall, COALESCE(SUM(active_ms), 0) AS active,
+        COUNT(*) AS sessions FROM sessions WHERE map_uid = ?`, p);
+    const counts = one(db, `SELECT COUNT(*) AS runs, COALESCE(SUM(end_reason = 'finish'), 0) AS finishes,
+        COALESCE(SUM(end_reason = 'reset'), 0) AS resets, COALESCE(SUM(end_reason = 'leave'), 0) AS leaves,
+        COALESCE(SUM(respawns), 0) AS respawns, COALESCE(SUM(duration_ms), 0) AS race,
+        COALESCE(SUM(duration_ms > 0), 0) AS started, MIN(finish_ms) AS best, AVG(finish_ms) AS avg_finish
+      FROM runs WHERE map_uid = ?`, p);
+    const finishes = rows(db, `SELECT r.id, r.finish_ms, r.is_pb, ${endedExpr(s)} AS at FROM runs r
+        WHERE r.map_uid = ? AND r.finish_ms IS NOT NULL ORDER BY r.id`, p);
+
+    // PB progression: game PB at first visit, then the running best of recorded finishes.
+    const pbSteps = [];
+    let best = Infinity;
+    if (map.game_pb_at_first_seen > 0) {
+      best = map.game_pb_at_first_seen;
+      pbSteps.push({ at: map.first_seen, ms: best, source: 'game' });
+    }
+    for (const f of finishes) {
+      if (f.finish_ms < best) { best = f.finish_ms; pbSteps.push({ at: f.at, ms: best, source: 'run', runId: f.id }); }
+    }
+
+    const ranks = s.hasRanks ? rows(db, `SELECT run_id, fetched_at, requested_score, score, zone_id, zone_name,
+        position, length FROM ranks WHERE map_uid = ? ORDER BY fetched_at, rowid`, p) : [];
+
+    const resetsByCp = rows(db, `SELECT max_cp AS cp, COUNT(*) AS n FROM runs
+        WHERE map_uid = ? AND end_reason = 'reset' GROUP BY max_cp ORDER BY max_cp`, p);
+    const respawnsByCp = rows(db, `SELECT e.cp AS cp, COUNT(*) AS n FROM events e JOIN runs r ON r.id = e.run_id
+        WHERE r.map_uid = ? AND e.type = 'respawn' GROUP BY e.cp ORDER BY e.cp`, p);
+    const cpTable = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, COUNT(*) AS n,
+        MIN(e.race_ms) AS best_ms, AVG(e.race_ms) AS avg_ms, AVG(e.speed) AS avg_speed, MAX(e.speed) AS max_speed
+      FROM events e JOIN runs r ON r.id = e.run_id
+      WHERE r.map_uid = ? AND e.type IN ('cp', 'finish') AND e.race_ms IS NOT NULL
+      GROUP BY e.cp ORDER BY e.cp`, p);
+    const positions = rows(db, `SELECT 'reset' AS kind, r.id AS run_id, r.end_x AS x, r.end_z AS z, r.max_cp AS cp,
+          r.end_speed AS speed FROM runs r
+        WHERE r.map_uid = ? AND r.end_reason = 'reset' AND r.end_x IS NOT NULL AND r.end_z IS NOT NULL
+      UNION ALL
+      SELECT 'respawn', e.run_id, e.x, e.z, e.cp, e.speed FROM events e JOIN runs r ON r.id = e.run_id
+        WHERE r.map_uid = ? AND e.type = 'respawn' AND e.x IS NOT NULL AND e.z IS NOT NULL`, [uid, uid]);
+    const sesExtra = s.hasSessionExtra ? 's.game_mode, s.server_name,' : 'NULL AS game_mode, NULL AS server_name,';
+    const sessions = rows(db, `SELECT s.id, s.started_at, s.ended_at, s.wall_ms, s.active_ms, s.plugin_version, s.mode, ${sesExtra}
+        (SELECT COUNT(*) FROM runs r WHERE r.session_id = s.id) AS runs,
+        (SELECT COUNT(*) FROM runs r WHERE r.session_id = s.id AND r.end_reason = 'finish') AS finishes
+      FROM sessions s WHERE s.map_uid = ? ORDER BY s.started_at DESC, s.id DESC`, p);
+    const worldRank = s.hasRanks
+      ? `(SELECT k.position FROM ranks k WHERE k.run_id = r.id ORDER BY (k.zone_name = 'World') DESC, k.fetched_at DESC, k.rowid DESC LIMIT 1)`
+      : 'NULL';
+    const runs = rows(db, `SELECT r.id, r.session_id, r.started_at, ${endedExpr(s)} AS ended_at, r.end_reason,
+        r.duration_ms, r.finish_ms, r.max_cp, r.respawns, r.is_pb, r.end_speed, ${worldRank} AS world_rank,
+        ${s.hasRunExtra ? 'r.active_ms, r.distance,' : 'NULL AS active_ms, NULL AS distance,'}
+        (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id) AS events
+      FROM runs r WHERE r.map_uid = ? ORDER BY r.id DESC`, p);
+
+    const firstFinish = finishes.length ? finishes[0] : null;
+    return { map, timers, counts, finishes, pbSteps, firstFinish, ranks, resetsByCp, respawnsByCp,
+             cpTable, positions, sessions, runs };
+  }
+
+  function runEvents(db, runId) {
+    return rows(db, `SELECT seq, type, cp, lap, race_ms, speed, front_speed, x, y, z FROM events
+        WHERE run_id = ? ORDER BY seq`, [runId]);
+  }
+
+  // Trackmania $ codes -> styled segments [{text, color, bold, italic}].
+  // $rgb colour, $g colour reset, $z reset all, $o bold, $i italic, $$ literal $, $l/$h/$p links (text kept);
+  // wide/narrow/shadow/uppercase and the rest are ignored.
+  function parseFormat(raw) {
+    const segs = [];
+    if (raw == null) return segs;
+    const s = String(raw);
+    let style = { color: null, bold: false, italic: false };
+    let buf = '';
+    const flush = () => { if (buf) { segs.push({ text: buf, ...style }); buf = ''; } };
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch !== '$') { buf += ch; continue; }
+      const n = s[i + 1];
+      if (n === undefined) break;
+      if (n === '$') { buf += '$'; i++; continue; }
+      const hex = s.slice(i + 1, i + 4);
+      if (/^[0-9a-fA-F]{3}$/.test(hex)) { flush(); style = { ...style, color: '#' + hex.toLowerCase() }; i += 3; continue; }
+      const c = n.toLowerCase();
+      i++;
+      if (c === 'l' || c === 'h' || c === 'p') {
+        if (s[i + 1] === '[') { const end = s.indexOf(']', i + 1); if (end >= 0) i = end; }
+        continue;
+      }
+      if (/[0-9a-f]/.test(c)) { // incomplete colour code: skip its hex digits
+        if (i + 1 < s.length && /[0-9a-fA-F]/.test(s[i + 1])) i++;
+        continue;
+      }
+      flush();
+      if (c === 'g') style = { ...style, color: null };
+      else if (c === 'z') style = { color: null, bold: false, italic: false };
+      else if (c === 'o') style = { ...style, bold: true };
+      else if (c === 'i') style = { ...style, italic: true };
+    }
+    flush();
+    return segs;
+  }
+
+  // Trackmania $ codes: $$ is a literal $, $l/$h/$p may carry [link], colours are $rgb, the rest one char.
+  function stripFormat(s) {
+    if (s == null) return '';
+    return String(s).replace(/\$(\$|[0-9a-fA-F]{3}|[lhpLHP](\[[^\]]*\])?|.)/g, (m, c) => (c === '$' ? '$' : ''));
+  }
+
+  // Race time: m:ss.mmm (hours when needed)
+  function fmtRace(ms) {
+    if (ms == null || !isFinite(ms)) return '–';
+    ms = Math.round(ms);
+    const neg = ms < 0; ms = Math.abs(ms);
+    const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60, f = ms % 1000;
+    const core = (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(sec).padStart(2, '0')}.${String(f).padStart(3, '0')}`;
+    return (neg ? '-' : '') + core;
+  }
+  // Duration: h:mm:ss
+  function fmtDuration(ms) {
+    if (ms == null || !isFinite(ms)) return '–';
+    const t = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  }
+  function fmtDate(stamp, withTime = false) {
+    if (!stamp) return '–';
+    const d = new Date(stamp * 1000);
+    const p = n => String(n).padStart(2, '0');
+    const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
+  }
+
+  return { patchWalHeader, schema, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
+})();
+
+if (typeof module !== 'undefined') module.exports = TMSData;
