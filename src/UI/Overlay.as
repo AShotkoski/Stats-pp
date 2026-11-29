@@ -164,32 +164,10 @@ class FirstFinishRow : StatRow {
     }
 }
 
-// Latest known position in the zone chosen in the settings, and the time it belongs to.
-class RankRow : StatRow {
-    uint shownNonce = 0;
-    int shownZone = -1;
-    int shownDec = -1;
-    RankRow() { super("Rank"); }
-    StatVisibility Vis() override { return S_VisWorldRank; }
-    void Invalidate() override { shownZone = -1; }
-    void Refresh() override {
-        MapHistory@ h = g_map.hist;
-        int zone = int(S_RankZone);
-        if (shownZone == zone && shownNonce == h.rankNonce && shownDec == S_FinishDecimals) return;
-        shownZone = zone;
-        shownNonce = h.rankNonce;
-        shownDec = S_FinishDecimals;
-        uint z = uint(Math::Clamp(zone, 0, int(NB_ZONES) - 1));
-        if (h.zonePos[z] < 1) { text = "-"; return; }
-        text = "#" + h.zonePos[z];
-        if (h.zoneScore[z] > 0) text += "  (" + Fmt::Race(h.zoneScore[z], S_FinishDecimals) + ")";
-    }
-}
-
 namespace Overlay {
     array<StatRow@> rows = {
         WallRow(), ActiveRow(), RaceRow(), RunsRow(), FinishesRow(), ResetsRow(), RespawnsRow(),
-        PbRow(), NoRespRow(), FirstFinishRow(), LastFinishRow(), AvgFinishRow(), RankRow()
+        PbRow(), NoRespRow(), FirstFinishRow(), LastFinishRow(), AvgFinishRow()
     };
 
     void Invalidate() {

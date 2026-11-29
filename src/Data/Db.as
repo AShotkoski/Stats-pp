@@ -7,11 +7,8 @@ namespace Db {
     const string SQL_SET_VERSION = "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)";
     const string SQL_LAST_ID = "SELECT last_insert_rowid() AS id";
 
-    const string SQL_MAP_EXISTS = "SELECT first_seen, hidden FROM maps WHERE uid = ?";
-    const string SQL_MAP_INSERT = "INSERT INTO maps (uid, name, author, author_time, gold_time, silver_time, bronze_time, first_seen, last_seen, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-    const string SQL_SET_HIDDEN = "UPDATE maps SET hidden = ? WHERE uid = ?";
-    const string SQL_TAG_ADD = "INSERT OR IGNORE INTO map_tags (map_uid, tag) VALUES (?, ?)";
-    const string SQL_TAG_REMOVE = "DELETE FROM map_tags WHERE map_uid = ? AND tag = ?";
+    const string SQL_MAP_EXISTS = "SELECT first_seen FROM maps WHERE uid = ?";
+    const string SQL_MAP_INSERT = "INSERT INTO maps (uid, name, author, author_time, gold_time, silver_time, bronze_time, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
     const string SQL_MAP_UPDATE = "UPDATE maps SET name = ?, author = ?, author_time = ?, gold_time = ?, silver_time = ?, bronze_time = ?, last_seen = ? WHERE uid = ?";
     const string SQL_MAP_LAYOUT = "UPDATE maps SET cps_per_lap = ?, laps = ? WHERE uid = ?";
     const string SQL_MAP_FIRST_PB = "UPDATE maps SET game_pb_at_first_seen = ? WHERE uid = ? AND game_pb_at_first_seen IS NULL";
@@ -29,13 +26,6 @@ namespace Db {
     const string SQL_FIRST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id ASC LIMIT 1";
     const string SQL_BEST_NORESP = "SELECT COALESCE(MIN(no_respawn_ms), -1) AS b FROM runs WHERE map_uid = ?";
     const string SQL_LAST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id DESC LIMIT 1";
-    // all zones of the most recent fetch, in API order (World, continent, country, region)
-    const string SQL_LATEST_RANKS = "SELECT position, COALESCE(score, requested_score, -1) AS sc FROM ranks WHERE map_uid = ? AND fetched_at = (SELECT MAX(fetched_at) FROM ranks WHERE map_uid = ?) AND run_id = (SELECT run_id FROM ranks WHERE map_uid = ? ORDER BY fetched_at DESC, run_id DESC LIMIT 1) ORDER BY rowid";
-    const string SQL_PATH_GET = "SELECT finished, COALESCE(finish_ms, -1) AS fin FROM map_paths WHERE map_uid = ?";
-    // track length for the driven line: shortest finished run, all / without respawns
-    const string SQL_TRACK_LENGTH = "SELECT COALESCE(MIN(distance), -1.0) AS d, COALESCE(MIN(CASE WHEN respawns = 0 THEN distance END), -1.0) AS dc FROM runs WHERE map_uid = ? AND end_reason = 'finish' AND distance > 0";
-    const string SQL_PATH_PUT = "INSERT OR REPLACE INTO map_paths (map_uid, run_id, finished, finish_ms, max_cp, distance, step, n, updated_at, points) VALUES (?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?, ?, ?)";
-    const string SQL_RANK_INSERT = "INSERT INTO ranks (run_id, map_uid, fetched_at, requested_score, score, zone_id, zone_name, position, length) VALUES (?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, ?)";
 
     const string SQL_EVENTS_HEAD = "INSERT INTO events (run_id, seq, type, cp, lap, race_ms, speed, front_speed, x, y, z) VALUES ";
     const string SQL_EVENT_ROW = "(?, ?, ?, NULLIF(?, -2147483647), NULLIF(?, -2147483647), NULLIF(?, -2147483647), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0))";
@@ -130,7 +120,6 @@ namespace Db {
                 auto st = db.Prepare(SQL_MAP_EXISTS);
                 st.Bind(1, m.uid);
                 firstVisit = !st.NextRow();
-                m.hidden = firstVisit ? S_HideNewMaps : st.GetColumnInt64("hidden") != 0;
             }
             if (firstVisit) {
                 auto st = db.Prepare(SQL_MAP_INSERT);
@@ -143,7 +132,6 @@ namespace Db {
                 st.Bind(7, int64(m.bronzeTime));
                 st.Bind(8, stamp);
                 st.Bind(9, stamp);
-                st.Bind(10, int64(S_HideNewMaps ? 1 : 0));
                 st.Execute();
             } else {
                 auto st = db.Prepare(SQL_MAP_UPDATE);
@@ -259,17 +247,12 @@ namespace Db {
         return s;
     }
 
-    // Run end: one transaction with the run, its events, the session timers,
-    // the map's CP/lap layout (once MLFeed knows it) and, when withPath, the run's driven line.
-    int64 WriteRun(int64 sid, const string &in uid, RunTracker@ r, int64 wallMs, int64 activeMs, int64 stamp, int cpsPerLap, int laps, bool withPath, bool &out pathWritten) {
-        pathWritten = false;
+    // Run end: one transaction with the run, its events, the session timers
+    // and the map's CP/lap layout (once MLFeed knows it).
+    int64 WriteRun(int64 sid, const string &in uid, RunTracker@ r, int64 wallMs, int64 activeMs, int64 stamp, int cpsPerLap, int laps) {
         if (!ok || sid < 0) return -1;
         bool inTx = false;
         try {
-            uint pathN = 0;
-            string pathPoints;
-            if (withPath) pathPoints = r.path.Encode(pathN);
-            bool putPath = withPath && pathN >= 2;
             db.Execute("BEGIN");
             inTx = true;
             {
@@ -333,23 +316,7 @@ namespace Db {
                 st.Bind(3, uid);
                 st.Execute();
             }
-            if (putPath) {
-                bool fin = r.endReason == END_FINISH && r.finishMs != NULL_INT;
-                auto st = db.Prepare(SQL_PATH_PUT);
-                st.Bind(1, uid);
-                st.Bind(2, runId);
-                st.Bind(3, int64(fin ? 1 : 0));
-                st.Bind(4, int64(fin ? r.finishMs : NULL_INT));
-                st.Bind(5, int64(r.maxCp));
-                st.Bind(6, double(r.distance));
-                st.Bind(7, double(r.path.step));
-                st.Bind(8, int64(pathN));
-                st.Bind(9, stamp);
-                st.Bind(10, pathPoints);
-                st.Execute();
-            }
             db.Execute("COMMIT");
-            pathWritten = putPath;
             return runId;
         } catch {
             Fail("WriteRun", getExceptionInfo());
@@ -387,104 +354,5 @@ namespace Db {
             st.Bind(1, uid);
             if (st.NextRow()) h.bestNoRespMs = st.GetColumnInt64("b");
         }
-        {
-            auto st = db.Prepare(SQL_PATH_GET);
-            st.Bind(1, uid);
-            if (st.NextRow()) {
-                h.hasPath = true;
-                h.pathFinished = st.GetColumnInt64("finished") != 0;
-                h.pathFinishMs = st.GetColumnInt64("fin");
-            }
-        }
-        {
-            auto st = db.Prepare(SQL_TRACK_LENGTH);
-            st.Bind(1, uid);
-            if (st.NextRow()) {
-                h.minFinDist = st.GetColumnDouble("d");
-                h.minCleanDist = st.GetColumnDouble("dc");
-            }
-        }
-        {
-            auto st = db.Prepare(SQL_LATEST_RANKS);
-            st.Bind(1, uid);
-            st.Bind(2, uid);
-            st.Bind(3, uid);
-            uint i = 0;
-            while (i < NB_ZONES && st.NextRow()) {
-                h.zonePos[i] = st.GetColumnInt64("position");
-                h.zoneScore[i] = st.GetColumnInt64("sc");
-                i++;
-            }
-        }
-    }
-
-    // One small transaction per fetch (called from the rank coroutine).
-    bool WriteRanks(RankResult@ res) {
-        if (!ok || res.zoneIds.Length == 0) return false;
-        bool inTx = false;
-        try {
-            db.Execute("BEGIN");
-            inTx = true;
-            for (uint i = 0; i < res.zoneIds.Length; i++) {
-                auto st = db.Prepare(SQL_RANK_INSERT);
-                st.Bind(1, res.runId);
-                st.Bind(2, res.mapUid);
-                st.Bind(3, res.fetchedAt);
-                st.Bind(4, int64(res.requestedScore));
-                st.Bind(5, int64(res.score));
-                st.Bind(6, res.zoneIds[i]);
-                st.Bind(7, res.zoneNames[i]);
-                st.Bind(8, int64(res.positions[i]));
-                st.Bind(9, int64(res.lengths[i]));
-                st.Execute();
-            }
-            db.Execute("COMMIT");
-            return true;
-        } catch {
-            Fail("WriteRanks", getExceptionInfo());
-            if (inTx) Rollback();
-            return false;
-        }
-    }
-
-    // ---- stats-window edits: one small statement each, run on the click ----
-    bool Exec2(const string &in sql, const string &in where, int64 a, const string &in b) {
-        if (!ok) return false;
-        try {
-            auto st = db.Prepare(sql);
-            st.Bind(1, a);
-            st.Bind(2, b);
-            st.Execute();
-            return true;
-        } catch {
-            Fail(where, getExceptionInfo());
-            return false;
-        }
-    }
-
-    bool Exec2s(const string &in sql, const string &in where, const string &in a, const string &in b) {
-        if (!ok) return false;
-        try {
-            auto st = db.Prepare(sql);
-            st.Bind(1, a);
-            st.Bind(2, b);
-            st.Execute();
-            return true;
-        } catch {
-            Fail(where, getExceptionInfo());
-            return false;
-        }
-    }
-
-    bool SetHidden(const string &in uid, bool hidden) {
-        return Exec2(SQL_SET_HIDDEN, "SetHidden", hidden ? 1 : 0, uid);
-    }
-
-    bool AddTag(const string &in uid, const string &in tag) {
-        return Exec2s(SQL_TAG_ADD, "AddTag", uid, tag);
-    }
-
-    bool RemoveTag(const string &in uid, const string &in tag) {
-        return Exec2s(SQL_TAG_REMOVE, "RemoveTag", uid, tag);
     }
 }

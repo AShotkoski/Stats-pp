@@ -46,9 +46,7 @@ class Totals {
     }
 }
 
-const uint NB_ZONES = 4;  // World, continent, country, region (API order)
-
-// Finish / rank history of the current map, all-time including this session.
+// Finish history of the current map, all-time including this session.
 class MapHistory {
     int64 finCount = 0;
     int64 finSum = 0;
@@ -57,62 +55,15 @@ class MapHistory {
     string firstFinishDate;
     int64 lastFinishMs = -1;
     int64 bestNoRespMs = -1;    // best no-respawn time (-1 = none)
-    array<int64> zonePos;       // latest known position per zone
-    array<int64> zoneScore;     // the time that position belongs to
-    uint rankNonce = 0;         // bumped on every rank update (overlay change detection)
-    // run of the stored driven line (map_paths; 0.6/0.7 also stored unfinished runs)
-    bool hasPath = false;
-    bool pathFinished = false;
-    int64 pathFinishMs = -1;
-    // track length = shortest distance of a finished run, all / without respawns (-1 = none yet)
-    double minFinDist = -1;
-    double minCleanDist = -1;
-
-    MapHistory() { Clear(); }
 
     void Clear() {
         finCount = 0; finSum = 0;
         firstFinishMs = -1; firstFinishAt = 0; firstFinishDate = "";
         lastFinishMs = -1;
         bestNoRespMs = -1;
-        zonePos.Resize(NB_ZONES);
-        zoneScore.Resize(NB_ZONES);
-        for (uint i = 0; i < NB_ZONES; i++) { zonePos[i] = -1; zoneScore[i] = -1; }
-        rankNonce++;
-        hasPath = false; pathFinished = false; pathFinishMs = -1;
-        minFinDist = -1; minCleanDist = -1;
     }
 
     int64 AvgFinishMs() { return finCount > 0 ? finSum / finCount : int64(-1); }
-
-    // Track length for the driven line (setting: no-respawn finishes only), 0 when unknown.
-    float TrackLength() {
-        double v = S_PathCleanLength ? minCleanDist : minFinDist;
-        return v > 0 ? float(v) : 0.0f;
-    }
-
-    // After a finish (in memory; loaded on map enter).
-    void AddFinishDistance(RunTracker@ r) {
-        if (r.endReason != END_FINISH || r.distance <= 0) return;
-        double d = r.distance;
-        if (minFinDist < 0 || d < minFinDist) minFinDist = d;
-        if (r.respawns == 0 && (minCleanDist < 0 || d < minCleanDist)) minCleanDist = d;
-    }
-
-    // The ended run's path replaces the stored one: only a finish recorded from the start that did not
-    // overflow, and it beats no line, a line from an unfinished run (0.6/0.7 data) or a slower finish.
-    bool PathBeats(RunTracker@ r) {
-        if (!S_RecordPath || !r.pathFromStart || r.path.overflow || r.path.count < 2) return false;
-        if (r.endReason != END_FINISH || r.finishMs == NULL_INT) return false;
-        if (!hasPath || !pathFinished) return true;
-        return pathFinishMs < 0 || int64(r.finishMs) < pathFinishMs;
-    }
-
-    void SetPath(RunTracker@ r) {
-        hasPath = true;
-        pathFinished = true;
-        pathFinishMs = r.finishMs;
-    }
 }
 
 class MapMeta {
@@ -124,7 +75,6 @@ class MapMeta {
     uint silverTime = 0;
     uint bronzeTime = 0;
     bool online = false;
-    bool hidden = false;    // stats window / viewer only
     string gameMode;
     string serverName;      // ONLINE only
     string serverLogin;     // ONLINE only
@@ -180,7 +130,6 @@ class MapSession {
         sampler.Sample(now);
         tracker.AddFrame(activeDelta, sampler.lastMove);
         if (source.Poll(snap, now)) tracker.Step(snap, source, sampler, now, timers.playing);
-        tracker.FeedPath(sampler);  // after Step: a run begun this frame starts from an empty path
 
         if (S_DiskSaveSec > 0 && now - lastDiskSave >= uint64(S_DiskSaveSec) * 1000) {
             lastDiskSave = now;
@@ -231,7 +180,6 @@ class MapSession {
         token++;
         Overlay::Invalidate();
         startnew(PbLookupCoro);
-        StatsWindow::OnMapChanged();
         if (S_Debug) trace("[Stats++] map enter " + meta.uid + " session=" + sessionId + " firstVisit=" + firstVisit + " online=" + meta.online + " mode=" + meta.gameMode + " server=" + meta.serverName);
         return true;
     }
@@ -243,17 +191,13 @@ class MapSession {
         Db::Checkpoint();
         active = false;
         token++;
-        StatsWindow::OnMapChanged();
         if (S_Debug) trace("[Stats++] map leave " + meta.uid);
     }
 
     void WriteSession(uint64 now) {
         int64 wall = timers.WallMs(now);
         if (wall == writtenWall && timers.activeMs == writtenActive) return;
-        int64 t0 = S_PerfMonitor ? Perf::Now() : int64(0);
-        bool ok = Db::UpdateSession(sessionId, wall, timers.activeMs, Time::Stamp);
-        if (S_PerfMonitor) Perf::sessionSave.Add(Perf::Now() - t0);
-        if (ok) {
+        if (Db::UpdateSession(sessionId, wall, timers.activeMs, Time::Stamp)) {
             writtenWall = wall;
             writtenActive = timers.activeMs;
         }
@@ -275,17 +219,11 @@ class MapSession {
         int64 wall = timers.WallMs(now);
         int cpl = snap.available ? int(snap.cpsPerLap) : 0;
         int laps = snap.available ? int(snap.laps) : 0;
-        int64 t0 = S_PerfMonitor ? Perf::Now() : int64(0);
-        bool withPath = hist.PathBeats(r);
-        bool pathWritten = false;
-        int64 runId = Db::WriteRun(sessionId, meta.uid, r, wall, timers.activeMs, Time::Stamp, cpl, laps, withPath, pathWritten);
-        if (S_PerfMonitor) Perf::runWrite.Add(Perf::Now() - t0);
+        int64 runId = Db::WriteRun(sessionId, meta.uid, r, wall, timers.activeMs, Time::Stamp, cpl, laps);
         if (runId >= 0) {
             writtenWall = wall;
             writtenActive = timers.activeMs;
         }
-        if (pathWritten) hist.SetPath(r);
-        hist.AddFinishDistance(r);  // after the path decision: the next run's step uses it
 
         if (r.endReason == END_FINISH && r.finishMs != NULL_INT) {
             hist.finCount++;
@@ -297,24 +235,11 @@ class MapSession {
                 hist.firstFinishAt = r.endedAt;
                 hist.firstFinishDate = Time::FormatString("%Y-%m-%d", r.endedAt);
             }
-            if (runId >= 0 && Ranks::ShouldFetch(r.isPb)) Ranks::Request(runId, meta.uid, r.finishMs);
         }
-        if (runId >= 0) StatsWindow::OnDataWritten(meta.uid);
     }
 
     void OnGamePb(int64 pb) {
         if (best < 0 || pb < best) best = pb;
-    }
-
-    void OnRankResult(RankResult@ res) {
-        StatsWindow::OnDataWritten(res.mapUid);
-        if (!active || res.mapUid != meta.uid) return;
-        int64 sc = res.score != NULL_INT ? res.score : res.requestedScore;
-        for (uint i = 0; i < NB_ZONES && i < res.positions.Length; i++) {
-            hist.zonePos[i] = res.positions[i];
-            hist.zoneScore[i] = sc;
-        }
-        hist.rankNonce++;
     }
 
     // Race time shown live: stored + session + the active run's current race time.

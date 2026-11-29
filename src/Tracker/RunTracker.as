@@ -68,9 +68,6 @@ class RunTracker {
     int64 runActiveMs = 0;      // driving time (Grinding Stats rules) while this run was active
     float distance = 0;         // metres driven, teleports excluded
     EventBuf@ ev = EventBuf();
-    PathBuf@ path = PathBuf();
-    bool pathFromStart = false; // false for a run adopted with its clock already running (path starts mid-map)
-    bool pathOn = false;        // this run records a path: recording on and the track length known at BeginRun
     // NoRespawnMs scratch, per CP index; grown only when a run has more CPs than any before
     array<int> nrSplit;
     array<int> nrResp;
@@ -83,8 +80,6 @@ class RunTracker {
         runActive = false;
         pendingStart = false;
         ev.Clear();
-        path.Clear();
-        pathOn = false;
     }
 
     void BeginRun() {
@@ -100,17 +95,6 @@ class RunTracker {
         runActiveMs = 0;
         distance = 0;
         ev.Clear();
-        // driven line: step = track length / points per track, fixed for the run (settings apply per run)
-        float len = g_map.hist.TrackLength();
-        pathOn = S_RecordPath && len > 0;
-        if (pathOn) {
-            int ppt = Math::Clamp(S_PathPoints, 50, 2000);
-            int extra = Math::Clamp(S_PathExtra, 0, 2000);
-            path.Begin(Math::Max(len / float(ppt), PATH_MIN_STEP), uint(ppt + extra));
-        } else {
-            path.Clear();
-        }
-        pathFromStart = true;
         if (S_Debug) trace("[Stats++] run begin, UISequence=" + DebugUISequence());
     }
 
@@ -119,19 +103,6 @@ class RunTracker {
         if (!runActive) return;
         runActiveMs += activeDelta;
         distance += moved;
-    }
-
-    // Per frame, O(1), after Step. Points are stored only while the run's clock runs: the new StartTime
-    // can arrive before the teleport back to the start, so the countdown frames would otherwise store
-    // the previous run's last position as the first point. No track length or recording off at BeginRun:
-    // one test. Recording switched off mid-run: that run is never stored (BeginRun sets pathFromStart again).
-    void FeedPath(VehicleSampler@ vs) {
-        if (!pathOn) return;
-        if (!S_RecordPath) {
-            pathFromStart = false;
-            return;
-        }
-        path.Feed(vs, runActive && lastRaceTime > 0);
     }
 
     // playing: the terminal's UI sequence is Playing. SOLO: a run only begins while it is (the game sets
@@ -144,10 +115,8 @@ class RunTracker {
             trackedCp = s.cpCount;
             trackedResp = s.nbRespawns;
             lastRaceTime = s.raceTime;
-            if (s.racing && !s.isFinished && (online || playing)) {
-                BeginRun();
-                pathFromStart = s.raceTime <= 0;
-            } else if (!s.isFinished) pendingStart = true;
+            if (s.racing && !s.isFinished && (online || playing)) BeginRun();
+            else if (!s.isFinished) pendingStart = true;
             return;
         }
 
@@ -302,7 +271,6 @@ class RunTracker {
         if (reason == END_FINISH) {
             durationMs = finishMs == NULL_INT ? Math::Max(0, lastRaceTime) : finishMs;
             hasEnd = false;
-            path.AddFinal(vs);
         } else {
             // idle reset/leave (under 20 m driven): kept, but adds no race time
             durationMs = distance < 20.0f ? 0 : Math::Max(0, lastRaceTime);
