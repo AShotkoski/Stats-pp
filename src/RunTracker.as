@@ -8,8 +8,7 @@ const int END_LEAVE = 2;
 
 const uint MAX_EVENTS = 4096;
 
-// The single tracking gate. Solo = a local PlaygroundScript; online (no PlaygroundScript, same test as
-// Grinding Stats' is_multiplayer) only when the setting allows it. Never in the editor.
+// The single tracking gate. Solo = a local PlaygroundScript; online only when the setting allows it.
 bool ShouldTrack(CGameCtnApp@ app) {
     if (app.Editor !is null) return false;
     if (app.PlaygroundScript !is null) return true;
@@ -82,14 +81,14 @@ class MapMeta {
     uint bronzeTime = 0;
     bool online = false;
     string gameMode;
-    string serverName;      // ONLINE only
-    string serverLogin;     // ONLINE only
+    string serverName;      // ONLINE
+    string serverLogin;     // ONLINE
 }
 
 class MapSession {
     bool active = false;
     bool onlineUntracked = false;   // on a map that is not tracked (online)
-    uint token = 0;                 // changes on every enter/leave; lets coroutines detect staleness
+    uint token = 0;                 // changes on every enter/leave
     int64 sessionId = -1;
     bool firstVisit = false;
     MapMeta@ meta = MapMeta();

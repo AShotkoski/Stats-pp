@@ -1,3 +1,7 @@
+// Database handling using SQLLite
+
+
+
 // "No value" sentinels; turned into SQL NULL with NULLIF(?, sentinel) (there is no NULL bind).
 const int NULL_INT = -2147483647;
 const float NULL_REAL = -9999999.0f;
