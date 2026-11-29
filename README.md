@@ -1,4 +1,4 @@
-# Stats++ (0.9.0)
+# Stats++ (0.9.1)
 
 Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
 stats into SQLite and shows them in a small HUD. An offline web viewer for the database is in `viewer/`.
@@ -62,46 +62,30 @@ Time on map, Driving time, Race time, Runs, Finishes, Resets, Respawns, PB (min 
 recorded finish), Best no-respawn, First finish (with date), Last finish, Avg finish. Strings are rebuilt
 only when a shown value or a format setting changes. *Plugins > Stats++* shows or hides the HUD.
 
-## Schema (v7)
+## Schema
 
 ```sql
-CREATE TABLE meta     (key TEXT PRIMARY KEY, value TEXT);          -- schema_version
 CREATE TABLE maps     (uid TEXT PRIMARY KEY, name TEXT, author TEXT, cps_per_lap INT, laps INT,
                        author_time INT, gold_time INT, silver_time INT, bronze_time INT,
-                       first_seen INT, last_seen INT, game_pb_at_first_seen INT,
-                       hidden INT NOT NULL DEFAULT 0);                                     -- v4
+                       first_seen INT, last_seen INT, game_pb_at_first_seen INT);
 CREATE TABLE sessions (id INTEGER PRIMARY KEY, map_uid TEXT NOT NULL, mode TEXT, started_at INT,
                        ended_at INT, wall_ms INT DEFAULT 0, active_ms INT DEFAULT 0, plugin_version TEXT,
-                       game_mode TEXT, server_name TEXT, server_login TEXT);              -- v3
+                       game_mode TEXT, server_name TEXT, server_login TEXT);
 CREATE TABLE runs     (id INTEGER PRIMARY KEY, session_id INT NOT NULL, map_uid TEXT NOT NULL,
-                       started_at INT, end_reason TEXT, duration_ms INT, finish_ms INT, max_cp INT,
-                       respawns INT, is_pb INT DEFAULT 0, end_x REAL, end_y REAL, end_z REAL, end_speed REAL,
-                       ended_at INT,                                                       -- v2
-                       active_ms INT, distance REAL,                                       -- v3
-                       no_respawn_ms INT);                                                 -- v6
+                       started_at INT, ended_at INT, end_reason TEXT, duration_ms INT, finish_ms INT,
+                       no_respawn_ms INT, max_cp INT, respawns INT, is_pb INT DEFAULT 0,
+                       end_x REAL, end_y REAL, end_z REAL, end_speed REAL, active_ms INT, distance REAL);
 CREATE TABLE events   (run_id INT NOT NULL, seq INT NOT NULL, type TEXT NOT NULL,  -- cp|respawn|finish
                        cp INT, lap INT, race_ms INT, speed REAL, front_speed REAL,
-                       x REAL, y REAL, z REAL, extra TEXT);
-CREATE TABLE ranks    (run_id INT NOT NULL, map_uid TEXT NOT NULL, fetched_at INT NOT NULL,   -- v2
-                       requested_score INT, score INT, zone_id TEXT, zone_name TEXT, position INT, length INT);
-CREATE TABLE map_tags (map_uid TEXT NOT NULL, tag TEXT NOT NULL COLLATE NOCASE,                -- v4
-                       PRIMARY KEY (map_uid, tag));
-CREATE TABLE map_paths (map_uid TEXT PRIMARY KEY, run_id INT, finished INT NOT NULL, finish_ms INT,  -- v7
-                        max_cp INT, distance REAL, step REAL, n INT, updated_at INT, points TEXT NOT NULL);
+                       x REAL, y REAL, z REAL);
 ```
 
-`ranks`, `map_tags`, `map_paths` and `maps.hidden` were written by versions up to 0.8.0 (leaderboard
-position, tags, driven line, hidden maps). From 0.9.0 the plugin no longer writes them; existing rows are
-kept.
-
-Migrations: v1 -> v2 adds `runs.ended_at`, `ranks` and removes zero-length `leave` runs; v2 -> v3 adds the
-run and session columns above (NULL for older rows) and removes idle `leave` runs written by 0.1/0.2
-(`leave`, no CP, no respawn, end speed below 5 km/h, no events); v3 -> v4 adds `maps.hidden` and
-`map_tags`, and sets `duration_ms = 0` on non-finish runs with less than 20 m driven; v4 -> v5 deletes the phantom
-`reset` rows 0.4.0 wrote after a finish (no CP, under 20 m, no events, previous run in the session a finish);
-v5 -> v6 adds `runs.no_respawn_ms` and fills it for every finished run from its stored events (NULL when
-a needed CP split is missing); v6 -> v7 adds `map_paths` (empty: older runs have no path, and their CP
-events no position).
+The tables are created when the plugin first loads (`CREATE TABLE IF NOT EXISTS` in `src/Db.as`).
+Databases written by versions up to 0.8.0 also have `meta`, `ranks`, `map_tags`, `map_paths`,
+`maps.hidden` and `events.extra` (schema version, leaderboard position, tags, driven line, hidden maps).
+The plugin no longer reads or writes them; existing rows are kept. From 0.9.1 older databases are not
+upgraded any more: one last written by a version before 0.5.0 lacks columns the plugin needs, so load
+0.9.0 once to upgrade it.
 
 Timestamps (`*_at`, `first_seen`, `last_seen`) are unix seconds. Times are in ms, speeds in km/h,
 distances in metres. Runs reset during the countdown have `duration_ms = 0`.
