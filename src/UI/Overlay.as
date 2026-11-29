@@ -1,18 +1,20 @@
-// One HUD row. Adding a stat = one small subclass + one entry in Overlay::rows.
+// represents a single overlay row
 // Refresh() rebuilds the cached `text` only when the shown value (or a format setting) changes.
-class StatRow {
-    string label;
-    string text;
-
+class StatRow
+{
     StatRow(const string &in l) { label = l; }
 
     StatVisibility Vis() { return StatVisibility::Hidden; }
     void Invalidate() {}
     void Refresh() {}
+
+    string label;
+    string text;
 }
 
-// Total (+ optional session) value; times shown as H:MM:SS(.d).
-class TotalRow : StatRow {
+// Total is a stat row
+class TotalRow : StatRow 
+{
     bool isTime;
     int64 shownTotal = -1;
     int64 shownSess = -1;
@@ -30,18 +32,22 @@ class TotalRow : StatRow {
 
     void Invalidate() override { shownTotal = -1; }
 
-    void Refresh() override {
+    void Refresh() override 
+    {
         int64 t = Total();
         int64 s = Session();
         int dec = isTime ? Math::Clamp(S_TimerDecimals, 0, 3) : 0;
+
         if (isTime) {
             // compare at the displayed resolution only
             int64 unit = dec == 0 ? 1000 : dec == 1 ? 100 : dec == 2 ? 10 : 1;
             t = t / unit * unit;
             s = s / unit * unit;
         }
+
         if (t == shownTotal && s == shownSess && shownWithSess == S_ShowSession
             && dec == shownDec && shownHours == S_TimerHours) return;
+            
         shownTotal = t;
         shownSess = s;
         shownWithSess = S_ShowSession;
