@@ -1,4 +1,24 @@
-class MLFeedSource : IRaceSource {
+// Plain per-frame view of the local player's race state. One instance is reused every frame.
+class RaceSnapshot {
+    bool available = false;
+    bool racing = false;            // spawned (or spawning) and StartTime > 0
+    uint startTime = 0;             // GameTime the current run started at
+    int cpCount = 0;                // waypoints passed in this run (incl. finish / lap lines)
+    int lastCpTime = 0;             // race time of waypoint #cpCount
+    uint nbRespawns = 0;
+    uint lastRespawnCp = 0;         // 0 = before CP1
+    uint lastRespawnRaceTime = 0;
+    int raceTime = 0;               // current race time (no latency correction); negative during countdown
+    bool isFinished = false;
+    uint cpsToFinish = 0;           // waypoints needed to finish, all laps
+    uint currentLap = 0;
+    uint cpsPerLap = 0;             // CPs per lap, excluding the finish / lap line
+    uint laps = 0;
+    bool warmup = false;            // MLFeed's WarmupActive (online rounds modes)
+}
+
+// Reads the local player's race data from MLFeed.
+class Telemetry {
     string localName;
     uint64 nextNameTry = 0;
 
@@ -7,6 +27,7 @@ class MLFeedSource : IRaceSource {
         nextNameTry = 0;
     }
 
+    // Fills s (no allocation). Returns s.available.
     bool Poll(RaceSnapshot@ s, uint64 now) {
         s.available = false;
         if (localName.Length == 0) {
@@ -41,6 +62,7 @@ class MLFeedSource : IRaceSource {
         return true;
     }
 
+    // Race time of waypoint idx (1-based) of the current run, or NULL_INT if unknown.
     int CpTime(uint idx) {
         if (localName.Length == 0) return NULL_INT;
         const MLFeed::HookRaceStatsEventsBase_V4@ rd = MLFeed::GetRaceData_V4();

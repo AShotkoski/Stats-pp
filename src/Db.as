@@ -3,8 +3,6 @@ const int NULL_INT = -2147483647;
 const float NULL_REAL = -9999999.0f;
 
 namespace Db {
-    const string SQL_GET_VERSION = "SELECT value FROM meta WHERE key = 'schema_version'";
-    const string SQL_SET_VERSION = "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)";
     const string SQL_LAST_ID = "SELECT last_insert_rowid() AS id";
 
     const string SQL_MAP_EXISTS = "SELECT first_seen FROM maps WHERE uid = ?";
@@ -58,7 +56,32 @@ namespace Db {
             db.Execute("PRAGMA journal_mode=WAL");
             db.Execute("PRAGMA synchronous=NORMAL");
             db.Execute("PRAGMA wal_autocheckpoint=0");
-            Migrate();
+            db.Execute("""
+                CREATE TABLE IF NOT EXISTS maps (uid TEXT PRIMARY KEY, name TEXT, author TEXT,
+                    cps_per_lap INT, laps INT,
+                    author_time INT, gold_time INT, silver_time INT, bronze_time INT,
+                    first_seen INT, last_seen INT, game_pb_at_first_seen INT)""");
+            db.Execute("""
+                CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, map_uid TEXT NOT NULL, mode TEXT,
+                    started_at INT, ended_at INT,
+                    wall_ms INT DEFAULT 0, active_ms INT DEFAULT 0,
+                    plugin_version TEXT, game_mode TEXT, server_name TEXT, server_login TEXT)""");
+            db.Execute("""
+                CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, session_id INT NOT NULL, map_uid TEXT NOT NULL,
+                    started_at INT, ended_at INT, end_reason TEXT,
+                    duration_ms INT, finish_ms INT, no_respawn_ms INT,
+                    max_cp INT, respawns INT, is_pb INT DEFAULT 0,
+                    end_x REAL, end_y REAL, end_z REAL, end_speed REAL,
+                    active_ms INT, distance REAL)""");
+            db.Execute("""
+                CREATE TABLE IF NOT EXISTS events (run_id INT NOT NULL, seq INT NOT NULL,
+                    type TEXT NOT NULL,
+                    cp INT, lap INT, race_ms INT,
+                    speed REAL, front_speed REAL,
+                    x REAL, y REAL, z REAL)""");
+            db.Execute("CREATE INDEX IF NOT EXISTS sessions_map ON sessions(map_uid)");
+            db.Execute("CREATE INDEX IF NOT EXISTS runs_map ON runs(map_uid, started_at)");
+            db.Execute("CREATE INDEX IF NOT EXISTS events_run ON events(run_id, seq)");
             ok = true;
         } catch {
             Fail("Open", getExceptionInfo());
@@ -68,29 +91,6 @@ namespace Db {
             UI::ShowNotification("Stats++", "Could not open the stats database. Tracking is disabled.", 10000);
         }
         return ok;
-    }
-
-    void Migrate() {
-        db.Execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
-        uint version = 0;
-        {
-            auto st = db.Prepare(SQL_GET_VERSION);
-            if (st.NextRow()) version = Text::ParseUInt(st.GetColumnString("value"));
-        }
-        if (version > MIGRATIONS.Length) warn("[Stats++] database schema v" + version + " is newer than this plugin (v" + MIGRATIONS.Length + ")");
-        for (uint i = version; i < MIGRATIONS.Length; i++) {
-            db.Execute("BEGIN");
-            auto parts = MIGRATIONS[i].Split(";");
-            for (uint k = 0; k < parts.Length; k++) {
-                string q = parts[k].Trim();
-                if (q.Length > 0) db.Execute(q);
-            }
-            auto st = db.Prepare(SQL_SET_VERSION);
-            st.Bind(1, "" + (i + 1));
-            st.Execute();
-            db.Execute("COMMIT");
-            trace("[Stats++] database migrated to schema v" + (i + 1));
-        }
     }
 
     void Checkpoint() {
