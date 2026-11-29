@@ -1,4 +1,6 @@
-enum StatVisibility {
+// Gives all the options for the plugin.
+
+enum e_StatVis {
     Always,
     OpenplanetOverlayOnly,
     Hidden
@@ -10,10 +12,12 @@ enum OutlineMode {
     EachRow
 }
 
+// ------------------  GENERAL ---------------------------
+
 [Setting category="General" name="Enabled"]
 bool S_Enabled = true;
 
-[Setting category="General" name="Track online play" description="Also record maps played on servers."]
+[Setting category="General" name="Track online play" description="Record maps played online"]
 bool S_TrackOnline = true;
 
 [Setting category="General" name="Hide HUD when the game UI is hidden"]
@@ -28,58 +32,62 @@ bool S_ShowSession = false;
 [Setting category="General" name="HUD: show map name"]
 bool S_ShowMapName = false;
 
+// ------------------  HIDDEN  ---------------------------
+
 [Setting hidden]
 bool S_WindowVisible = true;
 
 [Setting hidden]
-StatVisibility S_VisWall = StatVisibility::Always;
+e_StatVis S_VisWall = e_StatVis::Always;
 
 [Setting hidden]
-StatVisibility S_VisActive = StatVisibility::Always;
+e_StatVis S_VisActive = e_StatVis::Always;
 
 [Setting hidden]
-StatVisibility S_VisRace = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisRace = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisRuns = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisRuns = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisFinishes = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisFinishes = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisResets = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisResets = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisRespawns = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisRespawns = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisPb = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisPb = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisNoResp = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisNoResp = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisFirstFinish = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisFirstFinish = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisLastFinish = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisLastFinish = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-StatVisibility S_VisAvgFinish = StatVisibility::OpenplanetOverlayOnly;
+e_StatVis S_VisAvgFinish = e_StatVis::OpenplanetOverlayOnly;
 
-[Setting category="Format" name="Timer decimals" min=0 max=3 description="Decimals for the HUD timers: time on map, driving time and race time."]
-int S_TimerDecimals = 0;
+// ------------------  FORMAT TAB ---------------------------
 
-[Setting category="Format" name="Finish time decimals" min=0 max=3 description="Decimals for the HUD finish times: PB, best no-respawn and first / last / average finish."]
+[Setting category="Format" name="Timer decimals" min=0 max=3 description="Number of decimals for the hud timers"]
+int S_TimerDecimals = 2;
+
+[Setting category="Format" name="Finish time decimals" min=0 max=3 description="Decimals for the HUD finish times"]
 int S_FinishDecimals = 3;
 
 [Setting category="Format" name="Always show hours on HUD timers"]
 bool S_TimerHours = false;
 
-[Setting category="Format" name="Show HUD row labels"]
+[Setting category="Format" name="Show HUD labels"]
 bool S_ShowLabels = true;
 
-[Setting category="Format" name="Show date of first finish"]
+[Setting category="Format" name="Show date of first recorded finish"]
 bool S_FirstFinishDate = true;
 
 [Setting category="Format" name="HUD background opacity" min=0 max=1]
@@ -113,7 +121,7 @@ float S_IdleSpeed = 2.0f;
 uint S_IdleDelay = 5;
 
 [Setting category="Storage" name="Disk save interval (seconds, 0 = off)" min=0 max=600 description="Time on map and driving time are always saved when a run ends, when you leave the map and when the plugin unloads; runs themselves are never lost. This interval only adds saves in between. At 0, a game crash loses at most the timer time since the last run ended."]
-uint S_DiskSaveSec = 60;
+uint S_DiskSaveSec = 300;
 
 [Setting category="Debug" name="Debug logging" description="Trace every detected run event with the raw MLFeed values."]
 bool S_Debug = false;
