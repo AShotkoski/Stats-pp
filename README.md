@@ -1,7 +1,7 @@
 # Stats++ (0.9.1)
 
-Openplanet plugin for Trackmania (2020), formerly "Trackmania Stats", then "Statmania". It records per-map
-stats into SQLite and shows them in a small HUD. An offline web viewer for the database is in `viewer/`.
+Openplanet plugin for Trackmania (2020). It records per-map
+stats into SQLite and shows them in a small HUD.
 
 ## What is recorded
 
@@ -27,7 +27,7 @@ stats into SQLite and shows them in a small HUD. An offline web viewer for the d
 - **Maps**: name, author, medal times, CPs per lap, laps, first/last seen, game PB at the first visit.
 
 Writes happen on map enter, at the end of each run (one transaction), at the disk save interval
-(default 60 s), on map leave and on plugin unload. Nothing is written per frame. The plugin makes no
+(default 300 s), on map leave and on plugin unload. Nothing is written per frame. The plugin makes no
 network requests.
 
 Database: `OpenplanetNext/PluginStorage/stats-pp/stats.db` (WAL mode; checkpointed on map leave and
@@ -92,7 +92,7 @@ distances in metres. Runs reset during the countdown have `duration_ms = 0`.
 
 ## Viewer
 
-`viewer/viewer.html` is a single offline page: open it in Chrome (double-click, `file://` is fine), click
+`viewer/viewer.html` is a single ai generated offline page: open it in Chrome (double-click, `file://` is fine), click
 *Open stats.db* and pick the file above. Chrome remembers the file (*Reopen stats.db*); *Refresh* re-reads
 it. The file is never written. Leaderboard positions, driven lines, tags and hidden maps appear only for
 data recorded up to 0.8.0.
@@ -100,12 +100,3 @@ data recorded up to 0.8.0.
 To change the viewer, edit `viewer/src/` and rebuild with `python viewer/build.py` (it inlines the CSS,
 JS and the vendored sql.js from `viewer/vendor/`).
 
-## Install for development
-
-1. Install the dependencies from the Openplanet plugin manager: **MLHook** and **MLFeed: Race Data**
-   (VehicleState comes with Openplanet).
-2. Copy this folder to `C:\Users\<you>\OpenplanetNext\Plugins\stats-pp` (keep `info.toml` at the top
-   of the folder).
-3. In game, open the Openplanet overlay (F3), then use Developer > Load plugin (or reload it after
-   changes) and pick Stats++. Check the Openplanet log for errors.
-4. Turn on Settings > Stats++ > Debug > Debug logging to trace each detected event.
