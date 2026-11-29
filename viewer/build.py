@@ -31,8 +31,8 @@ def main() -> None:
         return text if rel.endswith(".css") else safe_script(text)
 
     html, n = re.subn(r"/\* @inline (\S+) \*/", inline, html)
-    if n != 5 or "@inline" in html:
-        raise SystemExit(f"build: expected 5 inline markers, replaced {n}")
+    if n != 3 or "@inline" in html:
+        raise SystemExit(f"build: expected 3 inline markers, replaced {n}")
     OUT.write_text(html, encoding="utf-8", newline="\n")
     print(f"wrote {OUT} ({OUT.stat().st_size / 1024:.0f} KiB)")
 

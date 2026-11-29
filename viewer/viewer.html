@@ -507,8 +507,7 @@ else if (typeof exports === 'object'){
 
 </script>
 <script>
-// Query layer: everything the page shows comes from here. Pure functions over a sql.js Database,
-// so the same code is exercised by the node test.
+// Query layer: everything the page shows comes from here. Pure functions over a sql.js Database.
 const TMSData = (() => {
   // SQLite's header says WAL (bytes 18/19 = 2); sql.js needs rollback-journal mode (1) to open it.
   function patchWalHeader(bytes) {
@@ -845,10 +844,6 @@ const TMSData = (() => {
   return { patchWalHeader, schema, noRespawn, parsePath, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
 })();
 
-if (typeof module !== 'undefined') module.exports = TMSData;
-
-</script>
-<script>
 // Hand-rolled SVG charts: thin marks, hairline grid, one y-axis, hover tooltips.
 const TMSCharts = (() => {
   const NS = 'http://www.w3.org/2000/svg';
@@ -1243,8 +1238,6 @@ const TMSCharts = (() => {
   return { timeChart, columnChart, mapScatter, hideTip };
 })();
 
-</script>
-<script>
 // Page logic: open the file, route between the overview and map pages, render.
 (() => {
   const D = TMSData, C = TMSCharts;
