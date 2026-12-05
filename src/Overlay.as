@@ -47,419 +47,82 @@ namespace Fmt
     }
 }
 
-// Rows cache their display text between changes to the value or its format.
-class StatRow
-{
-    string label;
-    string text;
-
-    StatRow(const string &in rowLabel)
-    {
-        label = rowLabel;
-    }
-
-    e_StatVis Vis()
-    {
-        return e_StatVis::Hidden;
-    }
-
-    void Invalidate()
-    { }
-
-    void Refresh()
-    { }
-}
-
-class TotalRow : StatRow
-{
-    bool isTime;
-    int64 shownTotal = -1;
-    int64 shownSession = -1;
-    bool shownWithSession = false;
-    int shownDecimals = -1;
-    bool shownHours = false;
-
-    TotalRow(const string &in rowLabel, bool isTimer)
-    {
-        super(rowLabel);
-        isTime = isTimer;
-    }
-
-    int64 Total()
-    {
-        return 0;
-    }
-
-    int64 Session()
-    {
-        return 0;
-    }
-
-    void Invalidate() override
-    {
-        shownTotal = -1;
-    }
-
-    void Refresh() override
-    {
-        int64 totalValue = Total();
-        int64 sessionValue = Session();
-        int decimals = isTime ? Math::Clamp(S_TimerDecimals, 0, 3) : 0;
-
-        if (isTime) {
-            // compare at the displayed resolution only
-            int64 displayUnitMs = 1;
-            if (decimals == 0)
-                displayUnitMs = 1000;
-            else if (decimals == 1)
-                displayUnitMs = 100;
-            else if (decimals == 2)
-                displayUnitMs = 10;
-
-            totalValue = totalValue / displayUnitMs * displayUnitMs;
-            sessionValue = sessionValue / displayUnitMs * displayUnitMs;
-        }
-
-        if (totalValue == shownTotal && sessionValue == shownSession
-            && shownWithSession == S_ShowSession && decimals == shownDecimals && shownHours == S_TimerHours)
-            return;
-
-        shownTotal = totalValue;
-        shownSession = sessionValue;
-        shownWithSession = S_ShowSession;
-        shownDecimals = decimals;
-        shownHours = S_TimerHours;
-        text = isTime ? Fmt::Timer(totalValue, decimals, S_TimerHours) : ("" + totalValue);
-        if (S_ShowSession)
-            text += "  (" + (isTime ? Fmt::Timer(sessionValue, decimals, S_TimerHours) : ("" + sessionValue)) + ")";
-    }
-}
-
-// A single race time (m:ss.mmm with the configured decimals), or "-" when unknown.
-class RaceTimeRow : StatRow
-{
-    // -1 is a valid cached result (no finish yet). -2 forces the next refresh.
-    int64 shownTimeMs = -2;
-    int shownDecimals = -1;
-
-    RaceTimeRow(const string &in rowLabel)
-    {
-        super(rowLabel);
-    }
-
-    int64 Value()
-    {
-        return -1;
-    }
-
-    void Invalidate() override
-    {
-        shownTimeMs = -2;
-    }
-
-    void Refresh() override
-    {
-        int64 timeMs = Value();
-        if (timeMs == shownTimeMs && shownDecimals == S_FinishDecimals)
-            return;
-
-        shownTimeMs = timeMs;
-        shownDecimals = S_FinishDecimals;
-        text = timeMs > 0 ? Fmt::Race(timeMs, S_FinishDecimals) : "-";
-    }
-}
-
-class WallRow : TotalRow
-{
-    WallRow()
-    {
-        super("Time on map", true);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisWall;
-    }
-
-    int64 Session() override
-    {
-        return g_map.timers.WallMs(Time::Now);
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.wallMs + Session();
-    }
-}
-
-class ActiveRow : TotalRow
-{
-    ActiveRow()
-    {
-        super("Driving time", true);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisActive;
-    }
-
-    int64 Session() override
-    {
-        return g_map.timers.activeMs;
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.activeMs + Session();
-    }
-}
-
-class RaceRow : TotalRow
-{
-    RaceRow()
-    {
-        super("Race time", true);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisRace;
-    }
-
-    int64 Session() override
-    {
-        // LiveRaceMs includes the current run, which only enters the session total when it ends.
-        return g_map.LiveRaceMs() - g_map.stored.raceMs;
-    }
-
-    int64 Total() override
-    {
-        return g_map.LiveRaceMs();
-    }
-}
-
-class RunsRow : TotalRow
-{
-    RunsRow()
-    {
-        super("Runs", false);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisRuns;
-    }
-
-    int64 Session() override
-    {
-        return g_map.sess.runs;
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.runs + Session();
-    }
-}
-
-class FinishesRow : TotalRow
-{
-    FinishesRow()
-    {
-        super("Finishes", false);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisFinishes;
-    }
-
-    int64 Session() override
-    {
-        return g_map.sess.finishes;
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.finishes + Session();
-    }
-}
-
-class ResetsRow : TotalRow
-{
-    ResetsRow()
-    {
-        super("Resets", false);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisResets;
-    }
-
-    int64 Session() override
-    {
-        return g_map.sess.resets;
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.resets + Session();
-    }
-}
-
-class RespawnsRow : TotalRow
-{
-    RespawnsRow()
-    {
-        super("Respawns", false);
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisRespawns;
-    }
-
-    int64 Session() override
-    {
-        return g_map.sess.respawns;
-    }
-
-    int64 Total() override
-    {
-        return g_map.stored.respawns + Session();
-    }
-}
-
-class PbRow : RaceTimeRow
-{
-    PbRow()
-    {
-        super("PB");
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisPb;
-    }
-
-    int64 Value() override
-    {
-        return g_map.best;
-    }
-}
-
-class NoRespRow : RaceTimeRow
-{
-    NoRespRow()
-    {
-        super("Best no-respawn");
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisNoResp;
-    }
-
-    int64 Value() override
-    {
-        return g_map.hist.bestNoRespMs;
-    }
-}
-
-class LastFinishRow : RaceTimeRow
-{
-    LastFinishRow()
-    {
-        super("Last finish");
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisLastFinish;
-    }
-
-    int64 Value() override
-    {
-        return g_map.hist.lastFinishMs;
-    }
-}
-
-class AvgFinishRow : RaceTimeRow
-{
-    AvgFinishRow()
-    {
-        super("Avg finish");
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisAvgFinish;
-    }
-
-    int64 Value() override
-    {
-        return g_map.hist.AvgFinishMs();
-    }
-}
-
-class FirstFinishRow : StatRow
-{
-    int64 shownTimeMs = -2;
-    int shownDecimals = -1;
-    bool shownWithDate = false;
-
-    FirstFinishRow()
-    {
-        super("First finish");
-    }
-
-    e_StatVis Vis() override
-    {
-        return S_VisFirstFinish;
-    }
-
-    void Invalidate() override
-    {
-        shownTimeMs = -2;
-    }
-
-    void Refresh() override
-    {
-        int64 timeMs = g_map.hist.firstFinishMs;
-        if (timeMs == shownTimeMs && shownDecimals == S_FinishDecimals && shownWithDate == S_FirstFinishDate)
-            return;
-
-        shownTimeMs = timeMs;
-        shownDecimals = S_FinishDecimals;
-        shownWithDate = S_FirstFinishDate;
-        if (timeMs <= 0) {
-            text = "-";
-            return;
-        }
-        text = Fmt::Race(timeMs, S_FinishDecimals);
-        if (S_FirstFinishDate)
-            text += "  " + g_map.hist.firstFinishDate;
-    }
-}
-
 namespace Overlay
 {
-    // OverlaySettings::Render uses these indices to pair each label with its visibility setting.
-    array<StatRow@> rows = {
-        WallRow(), ActiveRow(), RaceRow(), RunsRow(), FinishesRow(), ResetsRow(), RespawnsRow(),
-        PbRow(), NoRespRow(), FirstFinishRow(), LastFinishRow(), AvgFinishRow()
-    };
-
-    void Invalidate()
-    {
-        for (uint i = 0; i < rows.Length; i++)
-            rows[i].Invalidate();
-    }
+    // The Overlay settings tab uses the same labels.
+    const string LABEL_WALL = "Time on map";
+    const string LABEL_ACTIVE = "Driving time";
+    const string LABEL_RACE = "Race time";
+    const string LABEL_RUNS = "Runs";
+    const string LABEL_FINISHES = "Finishes";
+    const string LABEL_RESETS = "Resets";
+    const string LABEL_RESPAWNS = "Respawns";
+    const string LABEL_PB = "PB";
+    const string LABEL_NO_RESPAWN = "Best no-respawn";
+    const string LABEL_FIRST_FINISH = "First finish";
+    const string LABEL_LAST_FINISH = "Last finish";
+    const string LABEL_AVG_FINISH = "Avg finish";
 
     bool IsShown(e_StatVis visibility, bool overlayOpen)
     {
         return visibility == e_StatVis::Always || (visibility == e_StatVis::OpenplanetOverlayOnly && overlayOpen);
+    }
+
+    bool AnyRowShown(bool overlayOpen)
+    {
+        return IsShown(S_VisWall, overlayOpen) || IsShown(S_VisActive, overlayOpen)
+            || IsShown(S_VisRace, overlayOpen) || IsShown(S_VisRuns, overlayOpen)
+            || IsShown(S_VisFinishes, overlayOpen) || IsShown(S_VisResets, overlayOpen)
+            || IsShown(S_VisRespawns, overlayOpen) || IsShown(S_VisPb, overlayOpen)
+            || IsShown(S_VisNoResp, overlayOpen) || IsShown(S_VisFirstFinish, overlayOpen)
+            || IsShown(S_VisLastFinish, overlayOpen) || IsShown(S_VisAvgFinish, overlayOpen);
+    }
+
+    // All-time total, with this session's value in brackets if that setting is on.
+    string TimeTotal(int64 totalMs, int64 sessionMs)
+    {
+        string text = Fmt::Timer(totalMs, S_TimerDecimals, S_TimerHours);
+        if (S_ShowSession)
+            text += "  (" + Fmt::Timer(sessionMs, S_TimerDecimals, S_TimerHours) + ")";
+        return text;
+    }
+
+    string CountTotal(int64 total, int64 session)
+    {
+        string text = "" + total;
+        if (S_ShowSession)
+            text += "  (" + session + ")";
+        return text;
+    }
+
+    string FinishTime(int64 ms)
+    {
+        return ms > 0 ? Fmt::Race(ms, S_FinishDecimals) : "-";
+    }
+
+    string FirstFinish()
+    {
+        string text = FinishTime(g_map.hist.firstFinishMs);
+        if (S_FirstFinishDate && g_map.hist.firstFinishMs > 0)
+            text += "  " + g_map.hist.firstFinishDate;
+        return text;
+    }
+
+    void Row(const string &in label, e_StatVis visibility, bool overlayOpen, const string &in value)
+    {
+        if (!IsShown(visibility, overlayOpen))
+            return;
+        UI::TableNextRow();
+        if (S_ShowLabels) {
+            UI::TableNextColumn();
+            UI::PushStyleColor(UI::Col::Text, S_LabelColor);
+            UI::Text(label);
+            UI::PopStyleColor();
+        }
+        UI::TableNextColumn();
+        UI::PushStyleColor(UI::Col::Text, S_ValueColor);
+        UI::Text(value);
+        UI::PopStyleColor();
     }
 
     int WindowFlags(bool overlayOpen)
@@ -496,14 +159,7 @@ namespace Overlay
             return;
         }
 
-        bool hasVisibleRow = false;
-        for (uint i = 0; i < rows.Length; i++) {
-            if (IsShown(rows[i].Vis(), overlayOpen)) {
-                hasVisibleRow = true;
-                break;
-            }
-        }
-        if (!hasVisibleRow)
+        if (!AnyRowShown(overlayOpen))
             return;
 
         UI::SetNextWindowPos(200, 200, UI::Cond::FirstUseEver);
@@ -535,23 +191,26 @@ namespace Overlay
                 UI::PushStyleColor(UI::Col::TableBorderStrong, outlineColor);
             }
             if (UI::BeginTable("tms_stats", columnCount, tableFlags)) {
-                for (uint i = 0; i < rows.Length; i++) {
-                    StatRow@ row = rows[i];
-                    if (!IsShown(row.Vis(), overlayOpen))
-                        continue;
-                    row.Refresh();
-                    UI::TableNextRow();
-                    if (S_ShowLabels) {
-                        UI::TableNextColumn();
-                        UI::PushStyleColor(UI::Col::Text, S_LabelColor);
-                        UI::Text(row.label);
-                        UI::PopStyleColor();
-                    }
-                    UI::TableNextColumn();
-                    UI::PushStyleColor(UI::Col::Text, S_ValueColor);
-                    UI::Text(row.text);
-                    UI::PopStyleColor();
-                }
+                int64 wallMs = g_map.timers.WallMs(Time::Now);
+                int64 activeMs = g_map.timers.activeMs;
+                int64 raceMs = g_map.LiveRaceMs();
+
+                Row(LABEL_WALL, S_VisWall, overlayOpen, TimeTotal(g_map.stored.wallMs + wallMs, wallMs));
+                Row(LABEL_ACTIVE, S_VisActive, overlayOpen, TimeTotal(g_map.stored.activeMs + activeMs, activeMs));
+                Row(LABEL_RACE, S_VisRace, overlayOpen, TimeTotal(raceMs, raceMs - g_map.stored.raceMs));
+                Row(LABEL_RUNS, S_VisRuns, overlayOpen,
+                    CountTotal(g_map.stored.runs + g_map.sess.runs, g_map.sess.runs));
+                Row(LABEL_FINISHES, S_VisFinishes, overlayOpen,
+                    CountTotal(g_map.stored.finishes + g_map.sess.finishes, g_map.sess.finishes));
+                Row(LABEL_RESETS, S_VisResets, overlayOpen,
+                    CountTotal(g_map.stored.resets + g_map.sess.resets, g_map.sess.resets));
+                Row(LABEL_RESPAWNS, S_VisRespawns, overlayOpen,
+                    CountTotal(g_map.stored.respawns + g_map.sess.respawns, g_map.sess.respawns));
+                Row(LABEL_PB, S_VisPb, overlayOpen, FinishTime(g_map.best));
+                Row(LABEL_NO_RESPAWN, S_VisNoResp, overlayOpen, FinishTime(g_map.hist.bestNoRespMs));
+                Row(LABEL_FIRST_FINISH, S_VisFirstFinish, overlayOpen, FirstFinish());
+                Row(LABEL_LAST_FINISH, S_VisLastFinish, overlayOpen, FinishTime(g_map.hist.lastFinishMs));
+                Row(LABEL_AVG_FINISH, S_VisAvgFinish, overlayOpen, FinishTime(g_map.hist.AvgFinishMs()));
                 UI::EndTable();
             }
             if (rowOutline)
@@ -571,26 +230,9 @@ void RenderOverlaySettingsTab()
 
 namespace OverlaySettings
 {
-    array<string> alwaysButtonLabels;
-    array<string> f3ButtonLabels;
-    array<string> hiddenButtonLabels;
-
     vec4 ACTIVE = vec4(0.16f, 0.45f, 0.82f, 1.0f);
     vec4 ACTIVE_HOVER = vec4(0.22f, 0.53f, 0.90f, 1.0f);
     const float BUTTON_WIDTH = 90.0f;
-
-    // button labels with unique ids
-    void Init()
-    {
-        if (alwaysButtonLabels.Length == Overlay::rows.Length)
-            return;
-
-        for (uint rowIndex = 0; rowIndex < Overlay::rows.Length; rowIndex++) {
-            alwaysButtonLabels.InsertLast("Always##a" + rowIndex);
-            f3ButtonLabels.InsertLast("F3 only##f" + rowIndex);
-            hiddenButtonLabels.InsertLast("Hidden##h" + rowIndex);
-        }
-    }
 
     bool Choice(const string &in label, bool active)
     {
@@ -605,27 +247,27 @@ namespace OverlaySettings
         return clicked;
     }
 
-    e_StatVis Row(uint rowIndex, e_StatVis visibility)
+    // "##" + label gives each row's buttons their own ImGui ID.
+    e_StatVis Row(const string &in label, e_StatVis visibility)
     {
         UI::TableNextRow();
         UI::TableNextColumn();
         UI::AlignTextToFramePadding();
-        UI::Text(Overlay::rows[rowIndex].label);
+        UI::Text(label);
         UI::TableNextColumn();
-        if (Choice(alwaysButtonLabels[rowIndex], visibility == e_StatVis::Always))
+        if (Choice("Always##" + label, visibility == e_StatVis::Always))
             visibility = e_StatVis::Always;
         UI::TableNextColumn();
-        if (Choice(f3ButtonLabels[rowIndex], visibility == e_StatVis::OpenplanetOverlayOnly))
+        if (Choice("F3 only##" + label, visibility == e_StatVis::OpenplanetOverlayOnly))
             visibility = e_StatVis::OpenplanetOverlayOnly;
         UI::TableNextColumn();
-        if (Choice(hiddenButtonLabels[rowIndex], visibility == e_StatVis::Hidden))
+        if (Choice("Hidden##" + label, visibility == e_StatVis::Hidden))
             visibility = e_StatVis::Hidden;
         return visibility;
     }
 
     void Render()
     {
-        Init();
         if (!UI::BeginTable("statspp_overlay_rows", 4, UI::TableFlags::SizingFixedFit | UI::TableFlags::RowBg))
             return;
 
@@ -634,18 +276,18 @@ namespace OverlaySettings
         UI::TableSetupColumn("F3 only");
         UI::TableSetupColumn("Hidden");
         UI::TableHeadersRow();
-        S_VisWall = Row(0, S_VisWall);
-        S_VisActive = Row(1, S_VisActive);
-        S_VisRace = Row(2, S_VisRace);
-        S_VisRuns = Row(3, S_VisRuns);
-        S_VisFinishes = Row(4, S_VisFinishes);
-        S_VisResets = Row(5, S_VisResets);
-        S_VisRespawns = Row(6, S_VisRespawns);
-        S_VisPb = Row(7, S_VisPb);
-        S_VisNoResp = Row(8, S_VisNoResp);
-        S_VisFirstFinish = Row(9, S_VisFirstFinish);
-        S_VisLastFinish = Row(10, S_VisLastFinish);
-        S_VisAvgFinish = Row(11, S_VisAvgFinish);
+        S_VisWall = Row(Overlay::LABEL_WALL, S_VisWall);
+        S_VisActive = Row(Overlay::LABEL_ACTIVE, S_VisActive);
+        S_VisRace = Row(Overlay::LABEL_RACE, S_VisRace);
+        S_VisRuns = Row(Overlay::LABEL_RUNS, S_VisRuns);
+        S_VisFinishes = Row(Overlay::LABEL_FINISHES, S_VisFinishes);
+        S_VisResets = Row(Overlay::LABEL_RESETS, S_VisResets);
+        S_VisRespawns = Row(Overlay::LABEL_RESPAWNS, S_VisRespawns);
+        S_VisPb = Row(Overlay::LABEL_PB, S_VisPb);
+        S_VisNoResp = Row(Overlay::LABEL_NO_RESPAWN, S_VisNoResp);
+        S_VisFirstFinish = Row(Overlay::LABEL_FIRST_FINISH, S_VisFirstFinish);
+        S_VisLastFinish = Row(Overlay::LABEL_LAST_FINISH, S_VisLastFinish);
+        S_VisAvgFinish = Row(Overlay::LABEL_AVG_FINISH, S_VisAvgFinish);
         UI::EndTable();
     }
 }

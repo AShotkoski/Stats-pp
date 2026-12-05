@@ -259,7 +259,6 @@ class MapSession
         active = true;
         token++;
 
-        Overlay::Invalidate();
         startnew(PbLookupCoro);
         DebugLog("map enter " + meta.uid + ", session " + sessionId + (meta.online ? ", online" : ", solo"));
         return true;
