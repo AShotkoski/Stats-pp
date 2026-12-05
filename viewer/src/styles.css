@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  /* asphalt greys, a step apart; no shadows: depth comes from the surface steps */
+  /* asphalt grays, a step apart; no shadows: depth comes from the surface steps */
   --page: #12151a;
   --surface-1: #1a1e25;
   --surface-2: #222731;

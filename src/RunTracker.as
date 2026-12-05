@@ -171,7 +171,7 @@ class MapSession
             }
             if (now >= nextUidCheck) {
                 // RootMap can stay valid across a map switch.
-                nextUidCheck = now + 15000;
+                nextUidCheck = now + 1500;
                 auto mapInfo = app.RootMap.MapInfo;
                 if (mapInfo is null || mapInfo.MapUid != meta.uid) {
                     Leave(now);

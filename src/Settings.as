@@ -92,16 +92,16 @@ float S_BgOpacity = 0.85f;
 [Setting category="Format" name="HUD font size" min=8 max=40]
 float S_FontSize = 16.0f;
 
-[Setting color category="Format" name="HUD label colour"]
+[Setting color category="Format" name="HUD label color"]
 vec4 S_LabelColor = vec4(0.75f, 0.77f, 0.80f, 1.0f);
 
-[Setting color category="Format" name="HUD value colour"]
+[Setting color category="Format" name="HUD value color"]
 vec4 S_ValueColor = vec4(1.0f, 1.0f, 1.0f, 1.0f);
 
 [Setting category="Format" name="HUD outline" description="Off, a border around the HUD window, or lines around each row (rows are always 1 px)."]
 OutlineMode S_OutlineMode = OutlineMode::Off;
 
-[Setting color category="Format" name="HUD outline colour"]
+[Setting color category="Format" name="HUD outline color"]
 vec4 S_OutlineColor = vec4(1.0f, 1.0f, 1.0f, 1.0f);
 
 [Setting category="Format" name="HUD outline width (px)" min=1 max=8]

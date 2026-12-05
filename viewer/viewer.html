@@ -7,7 +7,7 @@
 <style>
 :root {
   color-scheme: dark;
-  /* asphalt greys, a step apart; no shadows: depth comes from the surface steps */
+  /* asphalt grays, a step apart; no shadows: depth comes from the surface steps */
   --page: #12151a;
   --surface-1: #1a1e25;
   --surface-2: #222731;
@@ -775,7 +775,7 @@ const TMSData = (() => {
   }
 
   // Trackmania $ codes -> styled segments [{text, color, bold, italic}].
-  // $rgb colour, $g colour reset, $z reset all, $o bold, $i italic, $$ literal $, $l/$h/$p links (text kept);
+  // $rgb color, $g color reset, $z reset all, $o bold, $i italic, $$ literal $, $l/$h/$p links (text kept);
   // wide/narrow/shadow/uppercase and the rest are ignored.
   function parseFormat(raw) {
     const segs = [];
@@ -798,7 +798,7 @@ const TMSData = (() => {
         if (s[i + 1] === '[') { const end = s.indexOf(']', i + 1); if (end >= 0) i = end; }
         continue;
       }
-      if (/[0-9a-f]/.test(c)) { // incomplete colour code: skip its hex digits
+      if (/[0-9a-f]/.test(c)) { // incomplete color code: skip its hex digits
         if (i + 1 < s.length && /[0-9a-fA-F]/.test(s[i + 1])) i++;
         continue;
       }
@@ -812,7 +812,7 @@ const TMSData = (() => {
     return segs;
   }
 
-  // Trackmania $ codes: $$ is a literal $, $l/$h/$p may carry [link], colours are $rgb, the rest one char.
+  // Trackmania $ codes: $$ is a literal $, $l/$h/$p may carry [link], colors are $rgb, the rest one char.
   function stripFormat(s) {
     if (s == null) return '';
     return String(s).replace(/\$(\$|[0-9a-fA-F]{3}|[lhpLHP](\[[^\]]*\])?|.)/g, (m, c) => (c === '$' ? '$' : ''));
@@ -1088,11 +1088,11 @@ const TMSCharts = (() => {
   }
 
   /**
-   * Map positions in 3D, orthographic: with d = point - centre of the 3D bounds, yaw psi about the vertical
+   * Map positions in 3D, orthographic: with d = point - center of the 3D bounds, yaw psi about the vertical
    * axis and pitch theta, x1 = dx cos psi - dz sin psi, z1 = dx sin psi + dz cos psi; screen x = x1,
    * screen y (down) = z1 sin theta - dy cos theta. psi = 0, theta = 90 is the top view (z down).
    * Fills the container's width; the height follows the top-view aspect ratio (clamped) and stays fixed
-   * while rotating. Every layout fits and centres the projected bounds (dots, marks, line, grid), so the
+   * while rotating. Every layout fits and centers the projected bounds (dots, marks, line, grid), so the
    * scale changes with the view. Pointer drag rotates.
    * series: dots [{name, color, shape, points:[{x, y (altitude), z, info}]}]
    * opts: {path: [[{x, y, z}]] (driven line segments), marks: [{cp, x, y, z, finish}], view: {yaw, pitch}
@@ -1140,7 +1140,7 @@ const TMSCharts = (() => {
       ca = Math.cos(a); sa = Math.sin(a);
       cb = view.pitch >= 90 ? 0 : Math.cos(b); sb = view.pitch >= 90 ? 1 : Math.sin(b);
     };
-    // projected (metres, unscaled): [screen x, screen y down]
+    // projected (meters, unscaled): [screen x, screen y down]
     const proj = p => {
       const dx = p[0] - c.x, dy = p[1] - c.y, dz = p[2] - c.z;
       return [dx * ca - dz * sa, (dx * sa + dz * ca) * sb - dy * cb];
@@ -1174,7 +1174,7 @@ const TMSCharts = (() => {
             : (X, Y) => { m.setAttribute('cx', X); m.setAttribute('cy', Y); } });
       }
     }
-    // project everything, then fit and centre the projected bounds (spans at least 64 m) in the inner area
+    // project everything, then fit and center the projected bounds (spans at least 64 m) in the inner area
     const layout = () => {
       setView();
       const gx = gridX.map(proj), gz = gridZ.map(proj);
@@ -1261,7 +1261,7 @@ const TMSCharts = (() => {
   const race = D.fmtRace, dur = D.fmtDuration, date = D.fmtDate;
   const dist = m => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
   const clean = s => D.stripFormat(s).trim() || '(unnamed)';
-  // Name with its Trackmania colours / bold / italic; every segment is its own span, so nothing leaks.
+  // Name with its Trackmania colors / bold / italic; every segment is its own span, so nothing leaks.
   function styled(raw, tag = 'span', attrs = null) {
     const e = h(tag, attrs);
     e.classList.add('tmname');
@@ -1271,7 +1271,7 @@ const TMSCharts = (() => {
       const s = document.createElement('span');
       s.textContent = sg.text;
       if (sg.color) {
-        // keep very dark colours readable on the dark page
+        // keep very dark colors readable on the dark page
         const v = sg.color.slice(1).split('').map(x => parseInt(x, 16));
         s.style.color = Math.max(...v) <= 4 ? '#8a919d' : sg.color;
       }
@@ -1625,7 +1625,7 @@ const TMSCharts = (() => {
       h('div', { class: 'track' }));
     for (const x of medals) box.append(h('div', { class: 'tick', style: `left:${pos(x.ms)};--c:var(--medal-${x.cls})` }, h('span', null, x.name), h('b', null, race(x.ms))));
     if (best) box.append(h('div', { class: 'you', style: `left:${pos(best)}` }, 'You'));
-    // the game PB marker is labelled only when it would not collide with "You"
+    // the game PB marker is labeled only when it would not collide with "You"
     if (gamePb && gamePb !== best) {
       const close = best && Math.abs(gamePb - best) / (hi - lo + 2 * pad) < 0.12;
       box.append(h('div', { class: 'you game', style: `left:${pos(gamePb)}`, title: `Game PB at first visit ${race(gamePb)}` }, close ? '' : 'Game PB'));
