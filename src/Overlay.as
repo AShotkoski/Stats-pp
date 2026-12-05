@@ -325,8 +325,6 @@ void RenderOverlaySettingsTab() {
 }
 
 namespace OverlaySettings {
-    array<string> NAMES = {"Time on map", "Driving time", "Race time", "Runs", "Finishes", "Resets",
-                           "Respawns", "PB", "Best no-respawn", "First finish", "Last finish", "Avg finish"};
     array<string> btnAlways;
     array<string> btnF3;
     array<string> btnHidden;
@@ -337,8 +335,8 @@ namespace OverlaySettings {
 
     // button labels with unique ids, built once
     void Init() {
-        if (btnAlways.Length == NAMES.Length) return;
-        for (uint i = 0; i < NAMES.Length; i++) {
+        if (btnAlways.Length == Overlay::rows.Length) return;
+        for (uint i = 0; i < Overlay::rows.Length; i++) {
             btnAlways.InsertLast("Always##a" + i);
             btnF3.InsertLast("F3 only##f" + i);
             btnHidden.InsertLast("Hidden##h" + i);
@@ -360,7 +358,7 @@ namespace OverlaySettings {
         UI::TableNextRow();
         UI::TableNextColumn();
         UI::AlignTextToFramePadding();
-        UI::Text(NAMES[i]);
+        UI::Text(Overlay::rows[i].label);
         UI::TableNextColumn();
         if (Choice(btnAlways[i], v == e_StatVis::Always)) v = e_StatVis::Always;
         UI::TableNextColumn();
