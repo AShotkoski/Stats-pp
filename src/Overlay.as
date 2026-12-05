@@ -44,17 +44,7 @@ namespace Fmt
         if (ms < 0)
             return "-";
 
-        int64 sec = ms / 1000;
-        int64 h = sec / 3600;
-
-        int m = int((sec / 60) % 60);
-        int s = int(sec % 60);
-
-        string r;
-        if (h > 0) r = "" + h + ":" + Text::Format("%02d", m) + ":" + Text::Format("%02d", s);
-        else r = "" + m + ":" + Text::Format("%02d", s);
-        
-        return r + Frac(ms, decimals);
+        return Timer(ms, decimals);
     }
 }
 
