@@ -9,6 +9,7 @@ class RaceSnapshot
     uint nbRespawns = 0;
     uint lastRespawnCp = 0;         // 0 = before CP1
     uint lastRespawnRaceTime = 0;
+    uint timeLostToRespawns = 0;
     int raceTime = 0;               // current race time (no latency correction); negative during countdown
     bool isFinished = false;
     uint cpsToFinish = 0;           // waypoints needed to finish, all laps
@@ -61,6 +62,7 @@ class Telemetry
         if (player.LastRespawnCheckpoint > 0)
             respawnTimeMs = respawnTimeMs > 1000 ? respawnTimeMs - 1000 : uint(0);
         snapshot.lastRespawnRaceTime = respawnTimeMs;
+        snapshot.timeLostToRespawns = player.TimeLostToRespawns;
 
         snapshot.raceTime = player.CurrentRaceTimeRaw;
         snapshot.isFinished = player.IsFinished;
@@ -88,20 +90,5 @@ class Telemetry
         if (checkpointTimes is null || checkpoint >= checkpointTimes.Length)
             return NULL_INT;
         return checkpointTimes[checkpoint];
-    }
-
-    // Debug logging only (called on a finish with debug logging on)
-    string DebugNoRespawn()
-    {
-        if (localName.Length == 0)
-            return "n/a";
-        const MLFeed::HookRaceStatsEventsBase_V4@ raceData = MLFeed::GetRaceData_V4();
-        if (raceData is null)
-            return "n/a";
-        const MLFeed::PlayerCpInfo_V4@ player = raceData.GetPlayer_V4(localName);
-        if (player is null)
-            return "n/a";
-        return "TheoreticalRaceTime=" + player.TheoreticalRaceTime + " TimeLostToRespawns=" + player.TimeLostToRespawns
-             + " LastTheoreticalCpTime=" + player.LastTheoreticalCpTime + " LastCpTime=" + player.LastCpTime;
     }
 }
