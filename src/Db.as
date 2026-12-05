@@ -1,64 +1,109 @@
-// Database handling using SQLLite
-
-
-
 // "No value" sentinels; turned into SQL NULL with NULLIF(?, sentinel) (there is no NULL bind).
 const int NULL_INT = -2147483647;
 const float NULL_REAL = -9999999.0f;
 
-namespace Db {
+namespace Db
+{
     const string SQL_LAST_ID = "SELECT last_insert_rowid() AS id";
 
     const string SQL_MAP_EXISTS = "SELECT first_seen FROM maps WHERE uid = ?";
-    const string SQL_MAP_INSERT = "INSERT INTO maps (uid, name, author, author_time, gold_time, silver_time, bronze_time, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-    const string SQL_MAP_UPDATE = "UPDATE maps SET name = ?, author = ?, author_time = ?, gold_time = ?, silver_time = ?, bronze_time = ?, last_seen = ? WHERE uid = ?";
+    const string SQL_MAP_INSERT = """
+        INSERT INTO maps (uid, name, author, author_time, gold_time, silver_time, bronze_time, first_seen, last_seen)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""";
+    const string SQL_MAP_UPDATE = """
+        UPDATE maps
+        SET name = ?, author = ?, author_time = ?, gold_time = ?, silver_time = ?, bronze_time = ?, last_seen = ?
+        WHERE uid = ?""";
     const string SQL_MAP_LAYOUT = "UPDATE maps SET cps_per_lap = ?, laps = ? WHERE uid = ?";
     const string SQL_MAP_FIRST_PB = "UPDATE maps SET game_pb_at_first_seen = ? WHERE uid = ? AND game_pb_at_first_seen IS NULL";
 
-    const string SQL_SESSION_INSERT = "INSERT INTO sessions (map_uid, mode, started_at, ended_at, plugin_version, game_mode, server_name, server_login) VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''))";
+    const string SQL_SESSION_INSERT = """
+        INSERT INTO sessions (map_uid, mode, started_at, ended_at, plugin_version, game_mode, server_name, server_login)
+        VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''))""";
     const string SQL_SESSION_UPDATE = "UPDATE sessions SET wall_ms = ?, active_ms = ?, ended_at = ? WHERE id = ?";
 
-    const string SQL_TOTALS_SESSIONS = "SELECT COALESCE(SUM(wall_ms), 0) AS wall, COALESCE(SUM(active_ms), 0) AS active FROM sessions WHERE map_uid = ? AND id <> ?";
-    const string SQL_TOTALS_RUNS = "SELECT COUNT(*) AS n, COALESCE(SUM(end_reason = 'finish'), 0) AS fin, COALESCE(SUM(end_reason = 'reset'), 0) AS rst, COALESCE(SUM(respawns), 0) AS resp, COALESCE(SUM(duration_ms), 0) AS race, COALESCE(MIN(finish_ms), -1) AS best FROM runs WHERE map_uid = ?";
+    const string SQL_TOTALS_SESSIONS = """
+        SELECT COALESCE(SUM(wall_ms), 0) AS wall,
+               COALESCE(SUM(active_ms), 0) AS active
+        FROM sessions
+        WHERE map_uid = ? AND id <> ?""";
+    const string SQL_TOTALS_RUNS = """
+        SELECT COUNT(*) AS n,
+               COALESCE(SUM(end_reason = 'finish'), 0) AS fin,
+               COALESCE(SUM(end_reason = 'reset'), 0) AS rst,
+               COALESCE(SUM(respawns), 0) AS resp,
+               COALESCE(SUM(duration_ms), 0) AS race,
+               COALESCE(MIN(finish_ms), -1) AS best
+        FROM runs
+        WHERE map_uid = ?""";
 
-    const string SQL_RUN_INSERT = "INSERT INTO runs (session_id, map_uid, started_at, end_reason, duration_ms, finish_ms, max_cp, respawns, is_pb, end_x, end_y, end_z, end_speed, ended_at, active_ms, distance, no_respawn_ms) VALUES (?, ?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?, NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), ?, ?, ?, NULLIF(?, -2147483647))";
+    const string SQL_RUN_INSERT = """
+        INSERT INTO runs (
+            session_id, map_uid, started_at, end_reason, duration_ms, finish_ms, max_cp, respawns, is_pb,
+            end_x, end_y, end_z, end_speed, ended_at, active_ms, distance, no_respawn_ms
+        ) VALUES (
+            ?, ?, ?, ?, ?, NULLIF(?, -2147483647), ?, ?, ?,
+            NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0),
+            ?, ?, ?, NULLIF(?, -2147483647)
+        )""";
 
     // map history for the HUD (loaded on map enter)
     const string SQL_FINISH_AGG = "SELECT COUNT(finish_ms) AS n, COALESCE(SUM(finish_ms), 0) AS total FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL";
-    const string SQL_FIRST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id ASC LIMIT 1";
+    const string SQL_FIRST_FINISH = """
+        SELECT finish_ms, ended_at
+        FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL
+        ORDER BY id ASC LIMIT 1""";
     const string SQL_BEST_NORESP = "SELECT COALESCE(MIN(no_respawn_ms), -1) AS b FROM runs WHERE map_uid = ?";
-    const string SQL_LAST_FINISH = "SELECT finish_ms, COALESCE(ended_at, started_at) AS at FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL ORDER BY id DESC LIMIT 1";
+    const string SQL_LAST_FINISH = """
+        SELECT finish_ms
+        FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL
+        ORDER BY id DESC LIMIT 1""";
 
     const string SQL_EVENTS_HEAD = "INSERT INTO events (run_id, seq, type, cp, lap, race_ms, speed, front_speed, x, y, z) VALUES ";
-    const string SQL_EVENT_ROW = "(?, ?, ?, NULLIF(?, -2147483647), NULLIF(?, -2147483647), NULLIF(?, -2147483647), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0))";
+    const string SQL_EVENT_ROW = """
+        (?, ?, ?,
+         NULLIF(?, -2147483647), NULLIF(?, -2147483647), NULLIF(?, -2147483647),
+         NULLIF(?, -9999999.0), NULLIF(?, -9999999.0),
+         NULLIF(?, -9999999.0), NULLIF(?, -9999999.0), NULLIF(?, -9999999.0))""";
     const int EV_COLS = 11;
     const uint EV_CHUNK = 90;   // 90 * 11 = 990 bound variables, under SQLite's 999 limit
 
     SQLite::Database@ db = null;
     bool ok = false;
     uint failures = 0;
-    string evChunkSql;
+    string fullChunkSql;
 
-    void Fail(const string &in where, const string &in info) {
+    void Fail(const string &in where, const string &in info)
+    {
         failures++;
-        if (failures <= 20) error("[Stats++] DB error in " + where + ": " + info);
+        if (failures <= 20)
+            error("[Stats++] DB error in " + where + ": " + info);
     }
 
-    void Rollback() {
-        try { db.Execute("ROLLBACK"); } catch {}
+    void Rollback()
+    {
+        try {
+            db.Execute("ROLLBACK");
+        } catch {
+            // Keep the original database error if the transaction has already closed.
+        }
     }
 
-    int64 LastId() {
-        auto st = db.Prepare(SQL_LAST_ID);
-        if (st.NextRow()) return st.GetColumnInt64("id");
+    int64 LastId()
+    {
+        auto statement = db.Prepare(SQL_LAST_ID);
+        if (statement.NextRow())
+            return statement.GetColumnInt64("id");
         return -1;
     }
 
-    bool Open() {
+    bool Open()
+    {
         try {
             @db = SQLite::Database(IO::FromStorageFolder("stats.db"));
             db.Execute("PRAGMA journal_mode=WAL");
             db.Execute("PRAGMA synchronous=NORMAL");
+            // Defer WAL checkpoints until map leave or plugin shutdown.
             db.Execute("PRAGMA wal_autocheckpoint=0");
             db.Execute("""
                 CREATE TABLE IF NOT EXISTS maps (uid TEXT PRIMARY KEY, name TEXT, author TEXT,
@@ -89,7 +134,6 @@ namespace Db {
             ok = true;
         } catch {
             Fail("Open", getExceptionInfo());
-            if (db !is null) Rollback();
             @db = null;
             ok = false;
             UI::ShowNotification("Stats++", "Could not open the stats database. Tracking is disabled.", 10000);
@@ -97,8 +141,10 @@ namespace Db {
         return ok;
     }
 
-    void Checkpoint() {
-        if (!ok) return;
+    void Checkpoint()
+    {
+        if (!ok)
+            return;
         try {
             db.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
         } catch {
@@ -106,107 +152,114 @@ namespace Db {
         }
     }
 
-    void Close() {
+    void Close()
+    {
         Checkpoint();
         @db = null;
         ok = false;
     }
 
     // Map enter: upsert map, insert session, load stored totals. Returns the session id or -1.
-    int64 BeginSession(MapMeta@ m, int64 stamp, Totals@ stored, MapHistory@ hist, bool &out firstVisit) {
+    int64 BeginSession(MapMeta@ map, int64 stamp, Totals@ stored, MapHistory@ hist, bool &out firstVisit)
+    {
         firstVisit = false;
-        if (!ok) return -1;
-        bool inTx = false;
+        if (!ok)
+            return -1;
+        bool transactionStarted = false;
         try {
             db.Execute("BEGIN");
-            inTx = true;
+            transactionStarted = true;
             {
-                auto st = db.Prepare(SQL_MAP_EXISTS);
-                st.Bind(1, m.uid);
-                firstVisit = !st.NextRow();
+                auto statement = db.Prepare(SQL_MAP_EXISTS);
+                statement.Bind(1, map.uid);
+                firstVisit = !statement.NextRow();
             }
             if (firstVisit) {
-                auto st = db.Prepare(SQL_MAP_INSERT);
-                st.Bind(1, m.uid);
-                st.Bind(2, m.name);
-                st.Bind(3, m.author);
-                st.Bind(4, int64(m.authorTime));
-                st.Bind(5, int64(m.goldTime));
-                st.Bind(6, int64(m.silverTime));
-                st.Bind(7, int64(m.bronzeTime));
-                st.Bind(8, stamp);
-                st.Bind(9, stamp);
-                st.Execute();
+                auto statement = db.Prepare(SQL_MAP_INSERT);
+                statement.Bind(1, map.uid);
+                statement.Bind(2, map.name);
+                statement.Bind(3, map.author);
+                statement.Bind(4, int64(map.authorTime));
+                statement.Bind(5, int64(map.goldTime));
+                statement.Bind(6, int64(map.silverTime));
+                statement.Bind(7, int64(map.bronzeTime));
+                statement.Bind(8, stamp);
+                statement.Bind(9, stamp);
+                statement.Execute();
             } else {
-                auto st = db.Prepare(SQL_MAP_UPDATE);
-                st.Bind(1, m.name);
-                st.Bind(2, m.author);
-                st.Bind(3, int64(m.authorTime));
-                st.Bind(4, int64(m.goldTime));
-                st.Bind(5, int64(m.silverTime));
-                st.Bind(6, int64(m.bronzeTime));
-                st.Bind(7, stamp);
-                st.Bind(8, m.uid);
-                st.Execute();
+                auto statement = db.Prepare(SQL_MAP_UPDATE);
+                statement.Bind(1, map.name);
+                statement.Bind(2, map.author);
+                statement.Bind(3, int64(map.authorTime));
+                statement.Bind(4, int64(map.goldTime));
+                statement.Bind(5, int64(map.silverTime));
+                statement.Bind(6, int64(map.bronzeTime));
+                statement.Bind(7, stamp);
+                statement.Bind(8, map.uid);
+                statement.Execute();
             }
             {
-                auto st = db.Prepare(SQL_SESSION_INSERT);
-                st.Bind(1, m.uid);
-                st.Bind(2, m.online ? "online" : "solo");
-                st.Bind(3, stamp);
-                st.Bind(4, stamp);
-                st.Bind(5, Meta::ExecutingPlugin().Version);
-                st.Bind(6, m.gameMode);
-                st.Bind(7, m.serverName);
-                st.Bind(8, m.serverLogin);
-                st.Execute();
+                auto statement = db.Prepare(SQL_SESSION_INSERT);
+                statement.Bind(1, map.uid);
+                statement.Bind(2, map.online ? "online" : "solo");
+                statement.Bind(3, stamp);
+                statement.Bind(4, stamp);
+                statement.Bind(5, Meta::ExecutingPlugin().Version);
+                statement.Bind(6, map.gameMode);
+                statement.Bind(7, map.serverName);
+                statement.Bind(8, map.serverLogin);
+                statement.Execute();
             }
-            int64 sid = LastId();
+            int64 sessionId = LastId();
             stored.Clear();
             {
-                auto st = db.Prepare(SQL_TOTALS_SESSIONS);
-                st.Bind(1, m.uid);
-                st.Bind(2, sid);
-                if (st.NextRow()) {
-                    stored.wallMs = st.GetColumnInt64("wall");
-                    stored.activeMs = st.GetColumnInt64("active");
+                auto statement = db.Prepare(SQL_TOTALS_SESSIONS);
+                statement.Bind(1, map.uid);
+                statement.Bind(2, sessionId);
+                if (statement.NextRow()) {
+                    stored.wallMs = statement.GetColumnInt64("wall");
+                    stored.activeMs = statement.GetColumnInt64("active");
                 }
             }
             {
-                auto st = db.Prepare(SQL_TOTALS_RUNS);
-                st.Bind(1, m.uid);
-                if (st.NextRow()) {
-                    stored.runs = st.GetColumnInt64("n");
-                    stored.finishes = st.GetColumnInt64("fin");
-                    stored.resets = st.GetColumnInt64("rst");
-                    stored.respawns = st.GetColumnInt64("resp");
-                    stored.raceMs = st.GetColumnInt64("race");
-                    stored.bestMs = st.GetColumnInt64("best");
+                auto statement = db.Prepare(SQL_TOTALS_RUNS);
+                statement.Bind(1, map.uid);
+                if (statement.NextRow()) {
+                    stored.runs = statement.GetColumnInt64("n");
+                    stored.finishes = statement.GetColumnInt64("fin");
+                    stored.resets = statement.GetColumnInt64("rst");
+                    stored.respawns = statement.GetColumnInt64("resp");
+                    stored.raceMs = statement.GetColumnInt64("race");
+                    stored.bestMs = statement.GetColumnInt64("best");
                 }
             }
-            LoadHistory(m.uid, hist);
+            LoadHistory(map.uid, hist);
             db.Execute("COMMIT");
-            return sid;
+            return sessionId;
         } catch {
             Fail("BeginSession", getExceptionInfo());
-            if (inTx) Rollback();
+            if (transactionStarted)
+                Rollback();
             return -1;
         }
     }
 
-    void BindSessionUpdate(SQLite::Statement@ st, int64 sid, int64 wallMs, int64 activeMs, int64 stamp) {
-        st.Bind(1, wallMs);
-        st.Bind(2, activeMs);
-        st.Bind(3, stamp);
-        st.Bind(4, sid);
+    void BindSessionUpdate(SQLite::Statement@ statement, int64 sessionId, int64 wallMs, int64 activeMs, int64 stamp)
+    {
+        statement.Bind(1, wallMs);
+        statement.Bind(2, activeMs);
+        statement.Bind(3, stamp);
+        statement.Bind(4, sessionId);
     }
 
-    bool UpdateSession(int64 sid, int64 wallMs, int64 activeMs, int64 stamp) {
-        if (!ok || sid < 0) return false;
+    bool UpdateSession(int64 sessionId, int64 wallMs, int64 activeMs, int64 stamp)
+    {
+        if (!ok || sessionId < 0)
+            return false;
         try {
-            auto st = db.Prepare(SQL_SESSION_UPDATE);
-            BindSessionUpdate(st, sid, wallMs, activeMs, stamp);
-            st.Execute();
+            auto statement = db.Prepare(SQL_SESSION_UPDATE);
+            BindSessionUpdate(statement, sessionId, wallMs, activeMs, stamp);
+            statement.Execute();
             return true;
         } catch {
             Fail("UpdateSession", getExceptionInfo());
@@ -214,13 +267,15 @@ namespace Db {
         }
     }
 
-    bool SetFirstSeenPb(const string &in uid, int64 pb) {
-        if (!ok) return false;
+    bool SetFirstSeenPb(const string &in uid, int64 pb)
+    {
+        if (!ok)
+            return false;
         try {
-            auto st = db.Prepare(SQL_MAP_FIRST_PB);
-            st.Bind(1, pb);
-            st.Bind(2, uid);
-            st.Execute();
+            auto statement = db.Prepare(SQL_MAP_FIRST_PB);
+            statement.Bind(1, pb);
+            statement.Bind(2, uid);
+            statement.Execute();
             return true;
         } catch {
             Fail("SetFirstSeenPb", getExceptionInfo());
@@ -228,135 +283,155 @@ namespace Db {
         }
     }
 
-    string EndReasonName(int r) {
-        if (r == END_FINISH) return "finish";
-        if (r == END_RESET) return "reset";
+    string EndReasonName(int reason)
+    {
+        if (reason == END_FINISH)
+            return "finish";
+        if (reason == END_RESET)
+            return "reset";
         return "leave";
     }
 
-    string EventTypeName(int t) {
-        if (t == EV_CP) return "cp";
-        if (t == EV_RESPAWN) return "respawn";
+    string EventTypeName(int eventType)
+    {
+        if (eventType == EV_CP)
+            return "cp";
+        if (eventType == EV_RESPAWN)
+            return "respawn";
         return "finish";
     }
 
-    string EventsSql(uint rows) {
-        if (rows == EV_CHUNK && evChunkSql.Length > 0) return evChunkSql;
-        string s = SQL_EVENTS_HEAD;
+    string EventsSql(uint rows)
+    {
+        if (rows == EV_CHUNK && fullChunkSql.Length > 0)
+            return fullChunkSql;
+        string sql = SQL_EVENTS_HEAD;
         for (uint k = 0; k < rows; k++) {
-            if (k > 0) s += ", ";
-            s += SQL_EVENT_ROW;
+            if (k > 0)
+                sql += ", ";
+            sql += SQL_EVENT_ROW;
         }
-        if (rows == EV_CHUNK) evChunkSql = s;
-        return s;
+        if (rows == EV_CHUNK)
+            fullChunkSql = sql;
+        return sql;
     }
 
     // Run end: one transaction with the run, its events, the session timers
-    // and the map's CP/lap layout (once MLFeed knows it).
-    int64 WriteRun(int64 sid, const string &in uid, RunTracker@ r, int64 wallMs, int64 activeMs, int64 stamp, int cpsPerLap, int laps) {
-        if (!ok || sid < 0) return -1;
-        bool inTx = false;
+    // and the map's CP/lap layout.
+    int64 WriteRun(int64 sessionId, const string &in uid, RunTracker@ run, int64 wallMs, int64 activeMs,
+                   int64 stamp, int cpsPerLap, int laps)
+    {
+        if (!ok || sessionId < 0)
+            return -1;
+        bool transactionStarted = false;
         try {
             db.Execute("BEGIN");
-            inTx = true;
+            transactionStarted = true;
             {
-                auto st = db.Prepare(SQL_RUN_INSERT);
-                st.Bind(1, sid);
-                st.Bind(2, uid);
-                st.Bind(3, r.startedAt);
-                st.Bind(4, EndReasonName(r.endReason));
-                st.Bind(5, int64(r.durationMs));
-                st.Bind(6, int64(r.endReason == END_FINISH ? r.finishMs : NULL_INT));
-                st.Bind(7, int64(r.maxCp));
-                st.Bind(8, int64(r.respawns));
-                st.Bind(9, int64(r.isPb ? 1 : 0));
-                st.Bind(10, double(r.hasEnd ? r.endX : NULL_REAL));
-                st.Bind(11, double(r.hasEnd ? r.endY : NULL_REAL));
-                st.Bind(12, double(r.hasEnd ? r.endZ : NULL_REAL));
-                st.Bind(13, double(r.hasEnd ? r.endSpeed : NULL_REAL));
-                st.Bind(14, r.endedAt);
-                st.Bind(15, r.runActiveMs);
-                st.Bind(16, double(r.distance));
-                st.Bind(17, int64(r.endReason == END_FINISH ? r.noRespawnMs : NULL_INT));
-                st.Execute();
+                auto statement = db.Prepare(SQL_RUN_INSERT);
+                statement.Bind(1, sessionId);
+                statement.Bind(2, uid);
+                statement.Bind(3, run.startedAt);
+                statement.Bind(4, EndReasonName(run.endReason));
+                statement.Bind(5, int64(run.durationMs));
+                statement.Bind(6, int64(run.endReason == END_FINISH ? run.finishMs : NULL_INT));
+                statement.Bind(7, int64(run.maxCp));
+                statement.Bind(8, int64(run.respawns));
+                statement.Bind(9, int64(run.isPb ? 1 : 0));
+                statement.Bind(10, double(run.hasEnd ? run.endX : NULL_REAL));
+                statement.Bind(11, double(run.hasEnd ? run.endY : NULL_REAL));
+                statement.Bind(12, double(run.hasEnd ? run.endZ : NULL_REAL));
+                statement.Bind(13, double(run.hasEnd ? run.endSpeed : NULL_REAL));
+                statement.Bind(14, run.endedAt);
+                statement.Bind(15, run.runActiveMs);
+                statement.Bind(16, double(run.distance));
+                statement.Bind(17, int64(run.endReason == END_FINISH ? run.noRespawnMs : NULL_INT));
+                statement.Execute();
             }
             int64 runId = LastId();
 
-            EventBuf@ ev = @r.ev;
-            uint i = 0;
-            while (i < ev.count) {
-                uint rows = ev.count - i;
-                if (rows > EV_CHUNK) rows = EV_CHUNK;
-                auto st = db.Prepare(EventsSql(rows));
-                for (uint k = 0; k < rows; k++) {
-                    uint e = i + k;
-                    int b = int(k) * EV_COLS;
-                    st.Bind(b + 1, runId);
-                    st.Bind(b + 2, int64(e + 1));
-                    st.Bind(b + 3, EventTypeName(ev.kind[e]));
-                    st.Bind(b + 4, int64(ev.cp[e]));
-                    st.Bind(b + 5, int64(ev.lap[e]));
-                    st.Bind(b + 6, int64(ev.raceMs[e]));
-                    st.Bind(b + 7, double(ev.speed[e]));
-                    st.Bind(b + 8, double(ev.front[e]));
-                    st.Bind(b + 9, double(ev.x[e]));
-                    st.Bind(b + 10, double(ev.y[e]));
-                    st.Bind(b + 11, double(ev.z[e]));
+            EventBuf@ events = @run.ev;
+            uint chunkStart = 0;
+            while (chunkStart < events.count) {
+                uint rows = events.count - chunkStart;
+                if (rows > EV_CHUNK)
+                    rows = EV_CHUNK;
+                auto statement = db.Prepare(EventsSql(rows));
+                for (uint row = 0; row < rows; row++) {
+                    uint eventIndex = chunkStart + row;
+                    // Bind positions restart for each chunk. Event sequence numbers span the whole run.
+                    int bindOffset = int(row) * EV_COLS;
+                    statement.Bind(bindOffset + 1, runId);
+                    statement.Bind(bindOffset + 2, int64(eventIndex + 1));
+                    statement.Bind(bindOffset + 3, EventTypeName(events.kind[eventIndex]));
+                    statement.Bind(bindOffset + 4, int64(events.cp[eventIndex]));
+                    statement.Bind(bindOffset + 5, int64(events.lap[eventIndex]));
+                    statement.Bind(bindOffset + 6, int64(events.raceMs[eventIndex]));
+                    statement.Bind(bindOffset + 7, double(events.speed[eventIndex]));
+                    statement.Bind(bindOffset + 8, double(events.front[eventIndex]));
+                    statement.Bind(bindOffset + 9, double(events.x[eventIndex]));
+                    statement.Bind(bindOffset + 10, double(events.y[eventIndex]));
+                    statement.Bind(bindOffset + 11, double(events.z[eventIndex]));
                 }
-                st.Execute();
-                i += rows;
+                statement.Execute();
+                chunkStart += rows;
             }
-            if (ev.overflow > 0) warn("[Stats++] run had " + ev.overflow + " events over the " + MAX_EVENTS + " cap; they were dropped");
+            if (events.overflow > 0)
+                warn("[Stats++] run had " + events.overflow + " events over the " + MAX_EVENTS + " cap; they were dropped");
 
             {
-                auto st = db.Prepare(SQL_SESSION_UPDATE);
-                BindSessionUpdate(st, sid, wallMs, activeMs, stamp);
-                st.Execute();
+                auto statement = db.Prepare(SQL_SESSION_UPDATE);
+                BindSessionUpdate(statement, sessionId, wallMs, activeMs, stamp);
+                statement.Execute();
             }
             if (cpsPerLap > 0) {
-                auto st = db.Prepare(SQL_MAP_LAYOUT);
-                st.Bind(1, int64(cpsPerLap));
-                st.Bind(2, int64(laps));
-                st.Bind(3, uid);
-                st.Execute();
+                auto statement = db.Prepare(SQL_MAP_LAYOUT);
+                statement.Bind(1, int64(cpsPerLap));
+                statement.Bind(2, int64(laps));
+                statement.Bind(3, uid);
+                statement.Execute();
             }
             db.Execute("COMMIT");
             return runId;
         } catch {
             Fail("WriteRun", getExceptionInfo());
-            if (inTx) Rollback();
+            if (transactionStarted)
+                Rollback();
             return -1;
         }
     }
 
     // Called inside BeginSession's transaction.
-    void LoadHistory(const string &in uid, MapHistory@ h) {
-        h.Clear();
+    void LoadHistory(const string &in uid, MapHistory@ history)
+    {
+        history.Clear();
         {
-            auto st = db.Prepare(SQL_FINISH_AGG);
-            st.Bind(1, uid);
-            if (st.NextRow()) {
-                h.finCount = st.GetColumnInt64("n");
-                h.finSum = st.GetColumnInt64("total");
+            auto statement = db.Prepare(SQL_FINISH_AGG);
+            statement.Bind(1, uid);
+            if (statement.NextRow()) {
+                history.finCount = statement.GetColumnInt64("n");
+                history.finSum = statement.GetColumnInt64("total");
             }
         }
         {
-            auto st = db.Prepare(SQL_FIRST_FINISH);
-            st.Bind(1, uid);
-            if (st.NextRow()) {
-                h.firstFinishMs = st.GetColumnInt64("finish_ms");
-                h.firstFinishAt = st.GetColumnInt64("at");
+            auto statement = db.Prepare(SQL_FIRST_FINISH);
+            statement.Bind(1, uid);
+            if (statement.NextRow()) {
+                history.firstFinishMs = statement.GetColumnInt64("finish_ms");
+                history.firstFinishAt = statement.GetColumnInt64("ended_at");
             }
         }
         {
-            auto st = db.Prepare(SQL_LAST_FINISH);
-            st.Bind(1, uid);
-            if (st.NextRow()) h.lastFinishMs = st.GetColumnInt64("finish_ms");
+            auto statement = db.Prepare(SQL_LAST_FINISH);
+            statement.Bind(1, uid);
+            if (statement.NextRow())
+                history.lastFinishMs = statement.GetColumnInt64("finish_ms");
         }
         {
-            auto st = db.Prepare(SQL_BEST_NORESP);
-            st.Bind(1, uid);
-            if (st.NextRow()) h.bestNoRespMs = st.GetColumnInt64("b");
+            auto statement = db.Prepare(SQL_BEST_NORESP);
+            statement.Bind(1, uid);
+            if (statement.NextRow())
+                history.bestNoRespMs = statement.GetColumnInt64("b");
         }
     }
 }
