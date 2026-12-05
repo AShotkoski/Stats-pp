@@ -1,44 +1,40 @@
-void Main() 
+void Main()
 {
     Db::Open();
 }
 
 uint g_updateErrors = 0;
-const string MENU_HUD = "\\$3af" + Icons::BarChart + "\\$z Stats++"; // For f3 menu
+const string MENU_HUD = "\\$3af" + Icons::BarChart + "\\$z Stats++";
 
-void Update(float dt) 
+void Update(float dt)
 {
-    try 
-    {
+    try {
         g_map.Update();
-    } catch 
-    {
-        // never let an exception escape the frame path; log only the first 5 cause who cares
+    } catch {
+        // Update runs every frame. Cap the log so a persistent error stays readable.
         g_updateErrors++;
-        if (g_updateErrors <= 5) error("[Stats++] Update: " + getExceptionInfo());
+        if (g_updateErrors <= 5)
+            error("[Stats++] Update: " + getExceptionInfo());
     }
 }
 
-void Render() 
+void Render()
 {
     Overlay::Render();
 }
 
-
-void RenderMenu() 
+void RenderMenu()
 {
-    // Toggle the HUD
-    if (UI::MenuItem(MENU_HUD, "", S_WindowVisible)) {
+    if (UI::MenuItem(MENU_HUD, "", S_WindowVisible))
         S_WindowVisible = !S_WindowVisible;
-    }
 }
-// Called when the plugin is disabled (e.g. via the menu)
-void OnDisabled() 
+
+void OnDisabled()
 {
     g_map.Leave(Time::Now);
 }
-// Called when the plugin is unloaded (e.g. game exit)
-void OnDestroyed() 
+
+void OnDestroyed()
 {
     g_map.Leave(Time::Now);
     Db::Close();
