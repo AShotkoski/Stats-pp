@@ -1,18 +1,16 @@
-// Gives all the options for the plugin.
-
-enum e_StatVis {
+enum e_StatVis
+{
     Always,
     OpenplanetOverlayOnly,
     Hidden
 }
 
-enum OutlineMode {
+enum OutlineMode
+{
     Off,
     Window,
     EachRow
 }
-
-// ------------------  GENERAL ---------------------------
 
 [Setting category="General" name="Enabled"]
 bool S_Enabled = true;
@@ -32,7 +30,7 @@ bool S_ShowSession = false;
 [Setting category="General" name="HUD: show map name"]
 bool S_ShowMapName = false;
 
-// ------------------  HIDDEN  ---------------------------
+// The Plugins menu and the Overlay tab manage these hidden settings.
 
 [Setting hidden]
 bool S_WindowVisible = true;
@@ -72,8 +70,6 @@ e_StatVis S_VisLastFinish = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
 e_StatVis S_VisAvgFinish = e_StatVis::OpenplanetOverlayOnly;
-
-// ------------------  FORMAT TAB ---------------------------
 
 [Setting category="Format" name="Timer decimals" min=0 max=3 description="Number of decimals for the hud timers"]
 int S_TimerDecimals = 2;
