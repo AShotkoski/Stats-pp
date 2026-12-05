@@ -148,7 +148,6 @@ class MapSession
     VehicleSampler@ sampler = VehicleSampler();
     RunTracker@ tracker = RunTracker();
     Telemetry@ source = Telemetry();
-    RaceSnapshot@ snap = RaceSnapshot();
 
     uint64 nextEnterTry = 0;
     uint64 nextUidCheck = 0;
@@ -189,8 +188,10 @@ class MapSession
         int64 activeDelta = timers.Step(app, now, meta.online);
         sampler.Sample(now);
         tracker.AddFrame(activeDelta, sampler.lastMove);
-        if (source.Poll(snap, now))
-            tracker.Step(snap, source, sampler, now, timers.playing);
+        const MLFeed::HookRaceStatsEventsBase_V4@ raceData = MLFeed::GetRaceData_V4();
+        const MLFeed::PlayerCpInfo_V4@ player = source.LocalPlayer(raceData, now);
+        if (player !is null)
+            tracker.Step(raceData, player, sampler, now, timers.playing);
 
         if (S_DiskSaveSec > 0 && now - lastDiskSave >= uint64(S_DiskSaveSec) * 1000) {
             lastDiskSave = now;
@@ -305,10 +306,8 @@ class MapSession
 
         uint64 now = Time::Now;
         int64 wallMs = timers.WallMs(now);
-        int checkpointsPerLap = snap.available ? int(snap.cpsPerLap) : 0;
-        int laps = snap.available ? int(snap.laps) : 0;
         int64 runId = Db::WriteRun(sessionId, meta.uid, run, wallMs, timers.activeMs,
-            Time::Stamp, checkpointsPerLap, laps);
+            Time::Stamp, int(run.cpsPerLap), int(run.laps));
         if (runId >= 0) {
             writtenWall = wallMs;
             writtenActive = timers.activeMs;
@@ -686,12 +685,16 @@ class RunTracker
     EventBuf@ ev = EventBuf();
 
     bool online = false;
+    uint cpsPerLap = 0;         // MLFeed's CPs per lap, excluding the finish / lap line
+    uint laps = 0;
 
     void Reset()
     {
         adopted = false;
         runActive = false;
         pendingStart = false;
+        cpsPerLap = 0;
+        laps = 0;
         ev.Clear();
     }
 
@@ -722,83 +725,89 @@ class RunTracker
         distance += moved;
     }
 
-    void Step(RaceSnapshot@ snapshot, Telemetry@ telemetry, VehicleSampler@ vehicle, uint64 now, bool playing)
+    void Step(const MLFeed::HookRaceStatsEventsBase_V4@ race, const MLFeed::PlayerCpInfo_V4@ player,
+              VehicleSampler@ vehicle, uint64 now, bool playing)
     {
+        cpsPerLap = race.CpCount;
+        laps = race.LapCount_Accurate;
+
         if (!adopted) {
             // Joining mid-run can give us checkpoints the plugin wont have seen
             adopted = true;
-            SyncRunCounters(snapshot);
+            SyncRunCounters(player);
 
-            if (snapshot.racing && !snapshot.isFinished && (online || playing))
+            if (player.PlayerIsRacing && !player.IsFinished && (online || playing))
                 BeginRun();
-            else if (!snapshot.isFinished)
+            else if (!player.IsFinished)
                 pendingStart = true;
             return;
         }
 
-        if (snapshot.startTime != trackedStart || (pendingStart && !runActive)) {
-            CheckRunStart(snapshot, vehicle, now, playing);
+        if (player.StartTime != trackedStart || (pendingStart && !runActive)) {
+            CheckRunStart(race, player, vehicle, now, playing);
             return;
         }
 
         // A map restart can reset either counter.
-        if (snapshot.cpCount < trackedCp)
-            trackedCp = snapshot.cpCount;
-        if (snapshot.nbRespawns < trackedResp)
-            trackedResp = snapshot.nbRespawns;
+        if (player.CpCount < trackedCp)
+            trackedCp = player.CpCount;
+        if (player.NbRespawnsRequested < trackedResp)
+            trackedResp = player.NbRespawnsRequested;
 
         if (!runActive) {
-            trackedCp = snapshot.cpCount;
-            trackedResp = snapshot.nbRespawns;
+            trackedCp = player.CpCount;
+            trackedResp = player.NbRespawnsRequested;
             return;
         }
 
-        lastRaceTime = snapshot.raceTime;
-        if (trackedCp < snapshot.cpCount) {
-            RecordCheckpoints(snapshot, telemetry, vehicle, now);
+        // CurrentRaceTimeRaw is negative during the countdown.
+        lastRaceTime = player.CurrentRaceTimeRaw;
+        if (trackedCp < player.CpCount) {
+            RecordCheckpoints(race, player, vehicle, now);
             if (!runActive)
                 return;
         }
 
-        if (snapshot.nbRespawns > trackedResp)
-            RecordRespawns(snapshot, vehicle, now);
+        if (player.NbRespawnsRequested > trackedResp)
+            RecordRespawns(player, vehicle, now);
 
         // Going spectator or being eliminated ends an online run. A finish on the same frame takes priority.
-        if (online && !snapshot.racing)
+        if (online && !player.PlayerIsRacing)
             EndRun(END_RESET, vehicle, now);
     }
 
-    void SyncRunCounters(RaceSnapshot@ snapshot)
+    void SyncRunCounters(const MLFeed::PlayerCpInfo_V4@ player)
     {
-        trackedStart = snapshot.startTime;
-        trackedCp = snapshot.cpCount;
-        trackedResp = snapshot.nbRespawns;
-        lastRaceTime = snapshot.raceTime;
+        trackedStart = player.StartTime;
+        trackedCp = player.CpCount;
+        trackedResp = player.NbRespawnsRequested;
+        lastRaceTime = player.CurrentRaceTimeRaw;
     }
 
-    void CheckRunStart(RaceSnapshot@ snapshot, VehicleSampler@ vehicle, uint64 now, bool playing)
+    void CheckRunStart(const MLFeed::HookRaceStatsEventsBase_V4@ race, const MLFeed::PlayerCpInfo_V4@ player,
+                       VehicleSampler@ vehicle, uint64 now, bool playing)
     {
-        if (snapshot.startTime == trackedStart) {
-            if (!snapshot.racing || snapshot.isFinished)
+        if (player.StartTime == trackedStart) {
+            if (!player.PlayerIsRacing || player.IsFinished)
                 return;
-            if (online && snapshot.warmup)
+            if (online && race.WarmupActive)
                 return;
             if (!online && !playing)
                 return;
 
-            SyncRunCounters(snapshot);
+            SyncRunCounters(player);
             BeginRun();
             return;
         }
 
-        if (!snapshot.racing)
+        if (!player.PlayerIsRacing)
             return;
 
         if (runActive)
             EndRun(END_RESET, vehicle, now);
-        SyncRunCounters(snapshot);
+        SyncRunCounters(player);
 
-        if (online && snapshot.warmup)
+        if (online && race.WarmupActive)
             return;
         if (!online && !playing) {
             // Solo can report the next start time while the results screen is still open.
@@ -809,17 +818,23 @@ class RunTracker
         BeginRun();
     }
 
-    void RecordCheckpoints(RaceSnapshot@ snapshot, Telemetry@ telemetry, VehicleSampler@ vehicle, uint64 now)
+    void RecordCheckpoints(const MLFeed::HookRaceStatsEventsBase_V4@ race, const MLFeed::PlayerCpInfo_V4@ player,
+                           VehicleSampler@ vehicle, uint64 now)
     {
-        while (trackedCp < snapshot.cpCount) {
+        while (trackedCp < player.CpCount) {
             trackedCp++;
             if (trackedCp > maxCp)
                 maxCp = trackedCp;
 
-            int splitMs = trackedCp == snapshot.cpCount ? snapshot.lastCpTime : telemetry.CpTime(uint(trackedCp));
+            // Several CPs can pass in one frame. MLFeed numbers the splits in CpTimes from 1.
+            int splitMs = player.LastCpTime;
+            if (trackedCp < player.CpCount) {
+                const int[]@ cpTimes = player.CpTimes;
+                splitMs = cpTimes !is null && uint(trackedCp) < cpTimes.Length ? cpTimes[trackedCp] : NULL_INT;
+            }
             // MLFeed counts the lap line as a waypoint but leaves it out of cpsPerLap.
-            int lap = snapshot.cpsPerLap > 0 ? (trackedCp - 1) / int(snapshot.cpsPerLap + 1) + 1 : NULL_INT;
-            bool isFinish = uint(trackedCp) == snapshot.cpsToFinish;
+            int lap = cpsPerLap > 0 ? (trackedCp - 1) / int(cpsPerLap + 1) + 1 : NULL_INT;
+            bool isFinish = uint(trackedCp) == race.CPsToFinish;
 
             int eventType = isFinish ? EV_FINISH : EV_CP;
             if (vehicle.prevValid)
@@ -831,28 +846,34 @@ class RunTracker
 
             if (isFinish) {
                 finishMs = splitMs;
-                noRespawnMs = finishMs == NULL_INT ? NULL_INT : finishMs - int(snapshot.timeLostToRespawns);
-                trackedCp = snapshot.cpCount;
-                trackedResp = snapshot.nbRespawns;
+                noRespawnMs = finishMs == NULL_INT ? NULL_INT : finishMs - int(player.TimeLostToRespawns);
+                trackedCp = player.CpCount;
+                trackedResp = player.NbRespawnsRequested;
                 EndRun(END_FINISH, vehicle, now);
                 return;
             }
         }
     }
 
-    void RecordRespawns(RaceSnapshot@ snapshot, VehicleSampler@ vehicle, uint64 now)
+    void RecordRespawns(const MLFeed::PlayerCpInfo_V4@ player, VehicleSampler@ vehicle, uint64 now)
     {
-        int newRespawns = int(snapshot.nbRespawns - trackedResp);
-        trackedResp = snapshot.nbRespawns;
+        int newRespawns = int(player.NbRespawnsRequested - trackedResp);
+        trackedResp = player.NbRespawnsRequested;
         respawns += newRespawns;
         g_map.sess.respawns += newRespawns;
 
+        // MLFeed includes a one-second penalty from CP1 onward. Store the time before the penalty.
+        int respawnCp = int(player.LastRespawnCheckpoint);
+        int respawnTimeMs = int(player.LastRespawnRaceTime);
+        if (respawnCp > 0)
+            respawnTimeMs = Math::Max(0, respawnTimeMs - 1000);
+
         vehicle.Pick(now);
         if (vehicle.pickValid)
-            ev.Add(EV_RESPAWN, int(snapshot.lastRespawnCp), NULL_INT, int(snapshot.lastRespawnRaceTime),
+            ev.Add(EV_RESPAWN, respawnCp, NULL_INT, respawnTimeMs,
                 vehicle.pickSpeed, NULL_REAL, vehicle.pickPos.x, vehicle.pickPos.y, vehicle.pickPos.z);
         else
-            ev.Add(EV_RESPAWN, int(snapshot.lastRespawnCp), NULL_INT, int(snapshot.lastRespawnRaceTime),
+            ev.Add(EV_RESPAWN, respawnCp, NULL_INT, respawnTimeMs,
                 NULL_REAL, NULL_REAL, NULL_REAL, NULL_REAL, NULL_REAL);
     }
 
