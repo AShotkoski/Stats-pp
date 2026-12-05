@@ -4,6 +4,12 @@ void Main()
 }
 
 uint g_updateErrors = 0;
+
+void DebugLog(const string &in message)
+{
+    if (S_Debug)
+        trace("[Stats++] " + message);
+}
 const string MENU_HUD = "\\$3af" + Icons::BarChart + "\\$z Stats++";
 
 void Update(float dt)

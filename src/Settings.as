@@ -119,5 +119,5 @@ uint S_IdleDelay = 5;
 [Setting category="Storage" name="Disk save interval (seconds, 0 = off)" min=0 max=600 description="Time on map and driving time are always saved when a run ends, when you leave the map and when the plugin unloads; runs themselves are never lost. This interval only adds saves in between. At 0, a game crash loses at most the timer time since the last run ended."]
 uint S_DiskSaveSec = 300;
 
-[Setting category="Debug" name="Debug logging" description="Trace every detected run event with the raw MLFeed values."]
+[Setting category="Debug" name="Debug logging" description="Log map enter and leave, run start and end, and PB lookup failures to the Openplanet log. Used for debugging issues, ignore unless you know what you are doing :)"]
 bool S_Debug = false;

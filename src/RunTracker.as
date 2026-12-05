@@ -260,9 +260,7 @@ class MapSession
 
         Overlay::Invalidate();
         startnew(PbLookupCoro);
-        if (S_Debug)
-            trace("[Stats++] map enter " + meta.uid + " session=" + sessionId + " firstVisit=" + firstVisit
-                + " online=" + meta.online + " mode=" + meta.gameMode + " server=" + meta.serverName);
+        DebugLog("map enter " + meta.uid + ", session " + sessionId + (meta.online ? ", online" : ", solo"));
         return true;
     }
 
@@ -276,8 +274,7 @@ class MapSession
         Db::Checkpoint();
         active = false;
         token++;
-        if (S_Debug)
-            trace("[Stats++] map leave " + meta.uid);
+        DebugLog("map leave " + meta.uid);
     }
 
     void WriteSession(uint64 now)
@@ -380,13 +377,10 @@ void PbLookupCoro()
         try {
             pb = ReadGamePb(uid);
         } catch {
-            if (S_Debug)
-                trace("[Stats++] PB lookup failed: " + getExceptionInfo());
+            DebugLog("PB lookup failed: " + getExceptionInfo());
         }
 
         if (pb > 0) {
-            if (S_Debug)
-                trace("[Stats++] game PB " + pb + " (attempt " + (attempt + 1) + ")");
             if (g_map.best < 0 || pb < g_map.best)
                 g_map.best = pb;
             if (firstVisit)
@@ -394,8 +388,7 @@ void PbLookupCoro()
             return;
         }
     }
-    if (S_Debug)
-        trace("[Stats++] no game PB found for " + uid);
+    DebugLog("no game PB found for " + uid);
 }
 
 // ----------------------------------------
@@ -718,9 +711,7 @@ class RunTracker
         runActiveMs = 0;
         distance = 0;
         ev.Clear();
-
-        if (S_Debug)
-            trace("[Stats++] run begin, UISequence=" + DebugUISequence());
+        DebugLog("run start");
     }
 
     void AddFrame(int64 activeDelta, float moved)
@@ -751,16 +742,10 @@ class RunTracker
         }
 
         // A map restart can reset either counter.
-        if (snapshot.cpCount < trackedCp) {
-            if (S_Debug)
-                trace("[Stats++] cp count went back " + trackedCp + " -> " + snapshot.cpCount);
+        if (snapshot.cpCount < trackedCp)
             trackedCp = snapshot.cpCount;
-        }
-        if (snapshot.nbRespawns < trackedResp) {
-            if (S_Debug)
-                trace("[Stats++] respawn count went back " + trackedResp + " -> " + snapshot.nbRespawns);
+        if (snapshot.nbRespawns < trackedResp)
             trackedResp = snapshot.nbRespawns;
-        }
 
         if (!runActive) {
             trackedCp = snapshot.cpCount;
@@ -779,11 +764,8 @@ class RunTracker
             RecordRespawns(snapshot, vehicle, now);
 
         // Going spectator or being eliminated ends an online run. A finish on the same frame takes priority.
-        if (online && !snapshot.racing) {
-            if (S_Debug)
-                trace("[Stats++] online: player stopped racing, ending run as reset");
+        if (online && !snapshot.racing)
             EndRun(END_RESET, vehicle, now);
-        }
     }
 
     void SyncRunCounters(RaceSnapshot@ snapshot)
@@ -804,10 +786,6 @@ class RunTracker
             if (!online && !playing)
                 return;
 
-            if (S_Debug)
-                trace("[Stats++] pending run start: StartTime=" + snapshot.startTime + ", cp=" + snapshot.cpCount
-                    + ", resp=" + snapshot.nbRespawns);
-
             SyncRunCounters(snapshot);
             BeginRun();
             return;
@@ -815,9 +793,6 @@ class RunTracker
 
         if (!snapshot.racing)
             return;
-        if (S_Debug)
-            trace("[Stats++] run start: StartTime " + trackedStart + " -> " + snapshot.startTime
-                + ", cp=" + snapshot.cpCount + ", resp=" + snapshot.nbRespawns + ", lastRaceTime=" + lastRaceTime);
 
         if (runActive)
             EndRun(END_RESET, vehicle, now);
@@ -828,8 +803,6 @@ class RunTracker
         if (!online && !playing) {
             // Solo can report the next start time while the results screen is still open.
             pendingStart = true;
-            if (S_Debug)
-                trace("[Stats++] start pending, UISequence=" + DebugUISequence());
             return;
         }
 
@@ -847,12 +820,6 @@ class RunTracker
             // MLFeed counts the lap line as a waypoint but leaves it out of cpsPerLap.
             int lap = snapshot.cpsPerLap > 0 ? (trackedCp - 1) / int(snapshot.cpsPerLap + 1) + 1 : NULL_INT;
             bool isFinish = uint(trackedCp) == snapshot.cpsToFinish;
-
-            if (S_Debug)
-                trace("[Stats++] " + (isFinish ? "finish" : "cp") + " idx=" + trackedCp + " t=" + splitMs
-                    + " lap=" + lap + " CpCount=" + snapshot.cpCount + " CPsToFinish=" + snapshot.cpsToFinish
-                    + " IsFinished=" + snapshot.isFinished + " CurrentLap=" + snapshot.currentLap
-                    + " speed=" + vehicle.CpSpeed());
 
             int eventType = isFinish ? EV_FINISH : EV_CP;
             if (vehicle.prevValid)
@@ -881,12 +848,6 @@ class RunTracker
         g_map.sess.respawns += newRespawns;
 
         vehicle.Pick(now);
-        if (S_Debug)
-            trace("[Stats++] respawn n=" + newRespawns + " NbRespawnsRequested=" + snapshot.nbRespawns
-                + " LastRespawnCheckpoint=" + snapshot.lastRespawnCp
-                + " LastRespawnRaceTime=" + snapshot.lastRespawnRaceTime + " raceTime=" + snapshot.raceTime
-                + " StartTime=" + snapshot.startTime + " sampleValid=" + vehicle.pickValid);
-
         if (vehicle.pickValid)
             ev.Add(EV_RESPAWN, int(snapshot.lastRespawnCp), NULL_INT, int(snapshot.lastRespawnRaceTime),
                 vehicle.pickSpeed, NULL_REAL, vehicle.pickPos.x, vehicle.pickPos.y, vehicle.pickPos.z);
@@ -903,8 +864,6 @@ class RunTracker
 
         // Ignore a map exit at the start if the clock never got going or the car barely moved.
         if (reason == END_LEAVE && ev.count == 0 && maxCp == 0 && (lastRaceTime <= 0 || distance < 20.0f)) {
-            if (S_Debug)
-                trace("[Stats++] dropping idle leave run: raceTime=" + lastRaceTime + " distance=" + distance);
             ev.Clear();
             return;
         }
@@ -927,24 +886,10 @@ class RunTracker
             }
         }
 
-        if (S_Debug)
-            trace("[Stats++] run end reason=" + reason + " duration=" + durationMs + " maxCp=" + maxCp
-                + " respawns=" + respawns + " events=" + ev.count + " active=" + runActiveMs + " distance=" + distance
-                + " UISequence=" + DebugUISequence());
+        DebugLog("run end: " + Db::EndReasonName(reason) + ", " + durationMs + " ms, CP " + maxCp
+            + ", " + respawns + " respawns");
 
         g_map.OnRunEnded(this);
         ev.Clear();
     }
-}
-
-// Log the raw UI sequence so solo start and finish transitions are easier to trace.
-int DebugUISequence()
-{
-    auto playground = GetApp().CurrentPlayground;
-    if (playground is null || playground.GameTerminals.Length == 0)
-        return -1;
-    auto terminal = playground.GameTerminals[0];
-    if (terminal is null)
-        return -1;
-    return int(terminal.UISequence_Current);
 }
