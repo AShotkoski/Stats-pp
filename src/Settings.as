@@ -25,7 +25,7 @@ bool S_HideWithGameUI = true;
 bool S_LockWindow = false;
 
 [Setting category="General" name="HUD: show session value next to total"]
-bool S_ShowSession = false;
+bool S_ShowSession = true;
 
 [Setting category="General" name="HUD: show map name"]
 bool S_ShowMapName = false;
@@ -36,7 +36,7 @@ bool S_ShowMapName = false;
 bool S_WindowVisible = true;
 
 [Setting hidden]
-e_StatVis S_VisWall = e_StatVis::Always;
+e_StatVis S_VisWall = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
 e_StatVis S_VisActive = e_StatVis::Always;
@@ -45,10 +45,10 @@ e_StatVis S_VisActive = e_StatVis::Always;
 e_StatVis S_VisRace = e_StatVis::OpenplanetOverlayOnly;
 
 [Setting hidden]
-e_StatVis S_VisRuns = e_StatVis::OpenplanetOverlayOnly;
+e_StatVis S_VisRuns = e_StatVis::Always;
 
 [Setting hidden]
-e_StatVis S_VisFinishes = e_StatVis::OpenplanetOverlayOnly;
+e_StatVis S_VisFinishes = e_StatVis::Always;
 
 [Setting hidden]
 e_StatVis S_VisResets = e_StatVis::OpenplanetOverlayOnly;
