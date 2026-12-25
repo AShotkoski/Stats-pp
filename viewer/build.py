@@ -1,4 +1,4 @@
-"""Build viewer/viewer.html: inline the CSS, JS, sql.js and its wasm (base64) into one offline file.
+"""Build viewer/viewer.html: inline the CSS, fonts, JS, sql.js and its wasm (base64) into one offline file.
 
 Usage: python viewer/build.py   (stdlib only)
 """
@@ -20,6 +20,13 @@ def safe_script(js: str) -> str:
     return re.sub(r"</(script)", r"<\\/\1", js, flags=re.IGNORECASE)
 
 
+def inline_fonts(css: str) -> str:
+    def data_uri(m: re.Match) -> str:
+        font = base64.b64encode((SRC / m.group(1)).read_bytes()).decode("ascii")
+        return f'url("data:font/woff2;base64,{font}")'
+    return re.sub(r'url\("([^"]+\.woff2)"\)', data_uri, css)
+
+
 def main() -> None:
     html = read("index.html")
     wasm = base64.b64encode((ROOT / "vendor" / "sql-wasm.wasm").read_bytes()).decode("ascii")
@@ -28,7 +35,7 @@ def main() -> None:
     def inline(m: re.Match) -> str:
         rel = m.group(1)
         text = read(rel)
-        return text if rel.endswith(".css") else safe_script(text)
+        return inline_fonts(text) if rel.endswith(".css") else safe_script(text)
 
     html, n = re.subn(r"/\* @inline (\S+) \*/", inline, html)
     if n != 3 or "@inline" in html:

@@ -37,6 +37,7 @@ const TMSData = (() => {
       hasTags: tables.has('map_tags'),                                           // v4
       hasNoRespawn: runCols.has('no_respawn_ms'),                                // v6
       hasPaths: tables.has('map_paths'),                                         // v7
+      hasMapNames: tables.has('map_names'),                                      // names of imported maps
     };
   }
 
@@ -87,15 +88,25 @@ const TMSData = (() => {
     return out;
   }
 
-  // All maps with their per-map numbers; `hidden` maps are returned separately and are not part of `totals`.
+  // Imported maps have sessions but no maps row until the plugin sees them. Same columns as overview() reads.
+  const unvisitedSql = s => `SELECT u.uid, ${s.hasMapNames ? 'COALESCE(n.name, u.uid)' : 'u.uid'} AS name,
+        ${s.hasMapNames ? "COALESCE(n.author, '–')" : "'–'"} AS author, NULL AS author_time, NULL AS gold_time, NULL AS silver_time,
+        NULL AS bronze_time, NULL AS game_pb_at_first_seen, NULL AS first_seen, NULL AS last_seen, 0 AS hidden
+      FROM (SELECT DISTINCT map_uid AS uid FROM sessions WHERE map_uid NOT IN (SELECT uid FROM maps)) u
+      ${s.hasMapNames ? 'LEFT JOIN map_names n ON n.uid = u.uid' : ''}`;
+
+  // All maps with their per-map numbers; `hidden` maps are returned separately.
   function overview(db, s) {
     const all = rows(db, `SELECT m.uid, m.name, m.author, m.author_time, m.gold_time, m.silver_time, m.bronze_time,
-        m.game_pb_at_first_seen AS game_pb, m.first_seen, m.last_seen, ${s.hasHidden ? 'm.hidden' : '0 AS hidden'},
-        COALESCE(se.wall, 0) AS wall, COALESCE(se.active, 0) AS active, COALESCE(se.sessions, 0) AS sessions, se.last_end,
+        m.game_pb_at_first_seen AS game_pb, m.first_seen, m.last_seen, m.hidden,
+        COALESCE(se.wall, 0) AS wall, COALESCE(se.active, 0) AS active, COALESCE(se.sessions, 0) AS sessions, se.first_start, se.last_end,
         COALESCE(ru.runs, 0) AS runs, COALESCE(ru.finishes, 0) AS finishes, COALESCE(ru.resets, 0) AS resets,
         COALESCE(ru.respawns, 0) AS respawns, COALESCE(ru.race, 0) AS race, ru.best, ru.last_run
-      FROM maps m
-      LEFT JOIN (SELECT map_uid, SUM(wall_ms) AS wall, SUM(active_ms) AS active, COUNT(*) AS sessions, MAX(ended_at) AS last_end
+      FROM (SELECT uid, name, author, author_time, gold_time, silver_time, bronze_time, game_pb_at_first_seen,
+                   first_seen, last_seen, ${s.hasHidden ? 'hidden' : '0 AS hidden'} FROM maps
+            UNION ALL ${unvisitedSql(s)}) m
+      LEFT JOIN (SELECT map_uid, SUM(wall_ms) AS wall, SUM(active_ms) AS active, COUNT(*) AS sessions,
+                        MIN(started_at) AS first_start, MAX(ended_at) AS last_end
                  FROM sessions GROUP BY map_uid) se ON se.map_uid = m.uid
       LEFT JOIN (SELECT r.map_uid, COUNT(*) AS runs, SUM(r.end_reason = 'finish') AS finishes,
                         SUM(r.end_reason = 'reset') AS resets, SUM(r.respawns) AS respawns, SUM(r.duration_ms) AS race,
@@ -104,19 +115,17 @@ const TMSData = (() => {
     const tags = tagsByMap(db, s);
     for (const m of all) {
       m.last_played = Math.max(m.last_seen || 0, m.last_end || 0, m.last_run || 0) || null;
+      m.first_played = m.first_seen && m.first_start ? Math.min(m.first_seen, m.first_start) : m.first_seen || m.first_start || null;
       m.known = bestKnown(m.best, m.game_pb);
       m.tags = tags.get(m.uid) || [];
     }
-    const sum = list => ({
-      maps: list.length,
-      wall: list.reduce((a, m) => a + m.wall, 0), active: list.reduce((a, m) => a + m.active, 0),
-      sessions: list.reduce((a, m) => a + m.sessions, 0), race: list.reduce((a, m) => a + m.race, 0),
-      runs: list.reduce((a, m) => a + m.runs, 0), finishes: list.reduce((a, m) => a + m.finishes, 0),
-      resets: list.reduce((a, m) => a + m.resets, 0), respawns: list.reduce((a, m) => a + m.respawns, 0),
-    });
-    const maps = all.filter(m => !m.hidden);
-    const hidden = all.filter(m => m.hidden);
-    return { totals: sum(maps), maps, hidden, hiddenTotals: sum(hidden) };
+    return { maps: all.filter(m => !m.hidden), hidden: all.filter(m => m.hidden) };
+  }
+
+  function sumMaps(list) {
+    const sum = key => list.reduce((a, m) => a + m[key], 0);
+    return { maps: list.length, wall: sum('wall'), active: sum('active'), race: sum('race'), runs: sum('runs'),
+             finishes: sum('finishes'), resets: sum('resets'), respawns: sum('respawns') };
   }
 
   // tag names of a list of maps, case-insensitive, first spelling wins
@@ -170,10 +179,10 @@ const TMSData = (() => {
   }
 
   function mapDetail(db, s, uid) {
-    const map = one(db, 'SELECT * FROM maps WHERE uid = ?', [uid]);
+    const map = one(db, 'SELECT * FROM maps WHERE uid = ?', [uid])
+      || one(db, `SELECT * FROM (${unvisitedSql(s)}) WHERE uid = ?`, [uid]);
     if (!map) return null;
     map.hidden = s.hasHidden ? !!map.hidden : false;
-    map.tags = tagsByMap(db, s).get(uid) || [];
     const p = [uid];
     const timers = one(db, `SELECT COALESCE(SUM(wall_ms), 0) AS wall, COALESCE(SUM(active_ms), 0) AS active,
         COUNT(*) AS sessions FROM sessions WHERE map_uid = ?`, p);
@@ -219,9 +228,9 @@ const TMSData = (() => {
     for (const r of ranks) { r.run_no = runNo(r.run_id); r.fin_no = finNo(r.run_id); }
 
     const resetsByCp = rows(db, `SELECT max_cp AS cp, COUNT(*) AS n FROM runs
-        WHERE map_uid = ? AND end_reason = 'reset' GROUP BY max_cp ORDER BY max_cp`, p);
+        WHERE map_uid = ? AND end_reason = 'reset' AND max_cp IS NOT NULL GROUP BY max_cp ORDER BY max_cp`, p);
     const respawnsByCp = rows(db, `SELECT e.cp AS cp, COUNT(*) AS n FROM events e JOIN runs r ON r.id = e.run_id
-        WHERE r.map_uid = ? AND e.type = 'respawn' GROUP BY e.cp ORDER BY e.cp`, p);
+        WHERE r.map_uid = ? AND e.type = 'respawn' AND e.cp IS NOT NULL GROUP BY e.cp ORDER BY e.cp`, p);
     const cpTable = rows(db, `SELECT e.cp AS cp, MAX(e.type = 'finish') AS is_finish, COUNT(*) AS n,
         MIN(e.race_ms) AS best_ms, AVG(e.race_ms) AS avg_ms, AVG(e.speed) AS avg_speed, MAX(e.speed) AS max_speed
       FROM events e JOIN runs r ON r.id = e.run_id
@@ -332,7 +341,7 @@ const TMSData = (() => {
     return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
   }
 
-  return { patchWalHeader, schema, noRespawn, parsePath, overview, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
+  return { patchWalHeader, schema, noRespawn, parsePath, overview, sumMaps, tagList, bestKnown, mapDetail, runEvents, parseFormat, stripFormat, fmtRace, fmtDuration, fmtDate };
 })();
 
 // Hand-rolled SVG charts: thin marks, hairline grid, one y-axis, hover tooltips.
@@ -733,7 +742,7 @@ const TMSCharts = (() => {
 (() => {
   const D = TMSData, C = TMSCharts;
   const $ = id => document.getElementById(id);
-  const state = { SQL: null, db: null, schema: null, name: '', handle: null, loadedAt: null, revealed: false, noRespawn: false, xMode: 'date' };
+  const state = { SQL: null, db: null, schema: null, overview: null, dbTags: new Map(), name: '', handle: null, loadedAt: null, revealed: false, noRespawn: false, xMode: 'date' };
 
   // ---- tiny DOM helper: strings become text nodes (never innerHTML) ----
   function h(tag, attrs, ...kids) {
@@ -751,7 +760,26 @@ const TMSCharts = (() => {
   const count = n => (n == null ? '–' : Number(n).toLocaleString());
   const race = D.fmtRace, dur = D.fmtDuration, date = D.fmtDate;
   const dist = m => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
+  const gapEl = ms => h('span', { class: ms <= 0 ? 'ahead' : 'behind' }, `${ms <= 0 ? '−' : '+'}${Math.abs(ms) < 60000 ? (Math.abs(ms) / 1000).toFixed(3) : race(Math.abs(ms))}`);
+  // recent dates as "3 h ago", older ones as the date
+  function dateEl(t) {
+    if (!t) return h('span', { class: 'dim' }, '–');
+    const min = Math.floor((Date.now() / 1000 - t) / 60);
+    const text = min < 0 || min >= 7 * 1440 ? date(t) : min < 1 ? 'just now' : min < 60 ? `${min} min ago` : min < 1440 ? `${Math.floor(min / 60)} h ago` : `${Math.floor(min / 1440)} d ago`;
+    return h('span', { title: date(t, true) }, text);
+  }
   const clean = s => D.stripFormat(s).trim() || '(unnamed)';
+  // #rgb mixed with white until it has 3:1 contrast on the table rows (#3c3c3c)
+  const readableCache = new Map();
+  function readable(hex) {
+    if (readableCache.has(hex)) return readableCache.get(hex);
+    const lin = v => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+    let c = hex.slice(1).split('').map(x => parseInt(x, 16) * 17);
+    while (0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) < 0.235) c = c.map(v => v + (255 - v) * 0.08);
+    const out = `rgb(${c.map(Math.round).join(',')})`;
+    readableCache.set(hex, out);
+    return out;
+  }
   // Name with its Trackmania colors / bold / italic; every segment is its own span, so nothing leaks.
   function styled(raw, tag = 'span', attrs = null) {
     const e = h(tag, attrs);
@@ -761,11 +789,7 @@ const TMSCharts = (() => {
     for (const sg of segs) {
       const s = document.createElement('span');
       s.textContent = sg.text;
-      if (sg.color) {
-        // keep very dark colors readable on the dark page
-        const v = sg.color.slice(1).split('').map(x => parseInt(x, 16));
-        s.style.color = Math.max(...v) <= 4 ? '#8a919d' : sg.color;
-      }
+      if (sg.color) s.style.color = readable(sg.color);
       if (sg.bold) s.style.fontWeight = '700';
       if (sg.italic) s.style.fontStyle = 'italic';
       e.appendChild(s);
@@ -828,6 +852,12 @@ const TMSCharts = (() => {
       showError(e.message && e.message.includes('not a database') ? 'This file is not an SQLite database.' : e.message);
       return;
     }
+    state.overview = D.overview(state.db, state.schema);
+    const maps = state.overview.maps.concat(state.overview.hidden);
+    state.dbTags = new Map(maps.filter(m => m.tags.length).map(m => [m.uid, m.tags]));
+    readTags();
+    applyTags();
+    for (const uid of [...picked]) if (!maps.some(m => m.uid === uid)) picked.delete(uid);
     $('load-error').hidden = true;
     updateChrome();
     render();
@@ -882,6 +912,7 @@ const TMSCharts = (() => {
       const t = state.loadedAt;
       st.textContent = `${state.name}, schema v${state.schema.version}, read at ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     }
+    $('search').hidden = !state.db;
     $('btn-refresh').hidden = !(state.db && state.handle);
     $('btn-reopen').hidden = !!state.db || !$('btn-reopen').dataset.available;
     $('btn-open').textContent = state.db ? 'Open another file' : 'Open stats.db';
@@ -894,6 +925,7 @@ const TMSCharts = (() => {
   }
   function render() {
     C.hideTip();
+    if ($('tag-editor').matches(':popover-open')) $('tag-editor').hidePopover();
     if (!state.db) { $('empty').hidden = false; $('view').hidden = true; return; }
     $('empty').hidden = true;
     const view = $('view');
@@ -916,8 +948,11 @@ const TMSCharts = (() => {
   function legend(items) {
     return h('ul', { class: 'legend' }, items.map(i => h('li', null, h('span', { class: `key-${i.kind || 'line'}`, style: `--c:${i.color}` }), i.label)));
   }
-  function panel(title, wide) {
-    return h('section', { class: 'panel' + (wide ? ' wide' : '') }, h('h2', null, title));
+  function facts(items, cls) {
+    return h('dl', { class: 'facts' + (cls ? ' ' + cls : '') }, items.map(([k, v, extra]) => [h('dt', null, k), h('dd', null, v, extra)]).flat());
+  }
+  function panel(title) {
+    return h('section', { class: 'card panel' }, h('div', { class: 'card-head' }, h('h2', null, title)));
   }
   // draw after the panel is in the DOM (needs its width); redraw on resize
   const drawers = [];
@@ -939,189 +974,393 @@ const TMSCharts = (() => {
     for (const [cls, name, key] of MEDALS) if (m[key] > 0 && t <= m[key]) return { cls, name };
     return null;
   }
-  function tagChips(tags) {
-    return tags.length ? h('span', { class: 'tags' }, tags.map(t => h('span', { class: 'tag-chip' }, t))) : h('span', { class: 'dim' }, '–');
+  // ---- tags: kept in this browser (localStorage) by map uid; stats.db is never written ----
+  // A map without an entry shows the tags an old database has for it (map_tags).
+  const TAGS_KEY = 'stats-pp-tags', SORT_KEY = 'stats-pp-sort';
+  let tagStore = {}, tagsSaved = true;
+  const tagKey = t => t.toLowerCase();
+  const tagName = t => String(t).replace(/\s+/g, ' ').trim().slice(0, 40);
+  const byName = (a, b) => tagKey(a).localeCompare(tagKey(b));
+  const splitTags = s => s.split(',').map(tagName).filter(Boolean);
+  function cleanTags(o) {
+    const out = {};
+    for (const [uid, list] of Object.entries(o || {})) {
+      if (Array.isArray(list)) out[uid] = [...new Map(list.map(tagName).filter(Boolean).map(t => [tagKey(t), t])).values()].sort(byName);
+    }
+    return out;
+  }
+  function readTags() {
+    try { tagStore = cleanTags(JSON.parse(localStorage.getItem(TAGS_KEY) || '{}')); } catch (_) { /* no storage: keep what this page has */ }
+  }
+  const tagsOf = uid => (Object.hasOwn(tagStore, uid) ? tagStore[uid] : state.dbTags.get(uid) || []);
+  function applyTags() {
+    for (const m of state.overview.maps.concat(state.overview.hidden)) m.tags = tagsOf(m.uid);
+  }
+  // read first, so an edit made in another tab is not overwritten
+  function editTags(edit) {
+    if (tagsSaved) readTags();
+    edit((uid, list) => {
+      if (!list.length && !state.dbTags.has(uid)) delete tagStore[uid];
+      else tagStore[uid] = list.slice().sort(byName);
+    });
+    try { localStorage.setItem(TAGS_KEY, JSON.stringify(tagStore)); tagsSaved = true; } catch (_) { tagsSaved = false; }
+    applyTags();
+  }
+  function setTag(uids, tag, on) {
+    editTags(put => {
+      for (const uid of uids) put(uid, tagsOf(uid).filter(t => tagKey(t) !== tagKey(tag)).concat(on ? [tag] : []));
+    });
+  }
+  // rename on every map, or remove when `to` is null
+  function replaceTag(from, to) {
+    editTags(put => {
+      for (const uid of new Set([...Object.keys(tagStore), ...state.dbTags.keys()])) {
+        const list = tagsOf(uid);
+        if (!list.some(t => tagKey(t) === from)) continue;
+        put(uid, list.filter(t => tagKey(t) !== from && (!to || tagKey(t) !== tagKey(to))).concat(to ? [to] : []));
+      }
+    });
+  }
+  const allTags = () => D.tagList(state.revealed ? state.overview.maps.concat(state.overview.hidden) : state.overview.maps);
+
+  function exportTags() {
+    const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(tagStore, null, 2)], { type: 'application/json' })), download: 'stats-pp-tags.json' });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function importTags() {
+    const input = h('input', { type: 'file', accept: '.json,application/json' });
+    input.addEventListener('change', async () => {
+      try {
+        const add = cleanTags(JSON.parse(await input.files[0].text()));
+        editTags(put => {
+          for (const [uid, list] of Object.entries(add)) put(uid, tagsOf(uid).filter(t => !list.some(x => tagKey(x) === tagKey(t))).concat(list));
+        });
+        redrawPage();
+      } catch (_) { window.alert('This file is not a Stats++ tag export.'); }
+    });
+    input.click();
   }
 
-  // medal marker of the best known time, then the gap to the next medal
-  function medalMarker(m) {
-    const got = m.known ? medalFor(m, m.known) : null;
-    return got ? h('span', { class: `medal ${got.cls}`, title: got.name, 'aria-label': got.name }) : h('span', { class: 'dim' }, '–');
+  // redraws replace elements; data-k names the control that gets the focus back
+  let redrawPage = () => {};
+  function focusKey(root, k) {
+    const e = root.querySelector(`[data-k="${CSS.escape(k)}"]`);
+    if (e) e.focus({ preventScroll: true });
+  }
+  function keepFocus(root, draw) {
+    const a = document.activeElement, k = a && root.contains(a) ? a.dataset.k : null;
+    draw();
+    if (k) focusKey(root, k);
   }
 
-  // ---- overview ----
-  let sortKey = 'last_played', sortDir = -1, filterText = '';
-  const selTags = new Set();      // lower-case; a map must have all of them
-  function totalsEl(t) {
-    const tot = [
-      ['Maps', count(t.maps)], ['Time on map', dur(t.wall)], ['Driving time', dur(t.active)],
-      ['Race time', dur(t.race)], ['Runs', count(t.runs)], ['Finishes', count(t.finishes)],
-      ['Resets', count(t.resets)], ['Respawns', count(t.respawns)],
-    ];
-    return h('dl', { class: 'totals' }, tot.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
+  // popover with every tag as a checkbox; edits apply to all `uids` at once
+  let editorKey = null;
+  function openTagEditor(anchor, uids, title) {
+    const box = $('tag-editor');
+    editorKey = anchor.dataset.k;
+    let shown = allTags();
+    const field = h('input', { class: 'field', type: 'text', maxlength: 200, placeholder: 'Find or add a tag', 'aria-label': 'Find or add a tag', autocomplete: 'off' });
+    const list = h('ul');
+    const draw = () => keepFocus(list, () => {
+      const f = tagKey(field.value.trim());
+      list.replaceChildren(...shown.filter(t => tagKey(t).includes(f)).map(t => {
+        const n = uids.filter(u => tagsOf(u).some(x => tagKey(x) === tagKey(t))).length;
+        const tick = h('input', { type: 'checkbox', 'data-k': t });
+        tick.checked = n === uids.length;
+        tick.indeterminate = n > 0 && n < uids.length;
+        tick.addEventListener('change', () => { setTag(uids, t, tick.checked); redrawPage(); draw(); });
+        return h('li', null, h('label', null, tick, t));
+      }));
+    });
+    field.addEventListener('input', draw);
+    const form = h('form', { onsubmit: ev => {
+      ev.preventDefault();
+      for (const name of splitTags(field.value)) {
+        const t = shown.find(x => tagKey(x) === tagKey(name)) || name;
+        if (!shown.includes(t)) shown = shown.concat(t).sort(byName);
+        setTag(uids, t, true);
+      }
+      field.value = '';
+      redrawPage();
+      draw();
+    } }, field, h('button', { type: 'submit', class: 'btn' }, 'Add'));
+    draw();
+    box.replaceChildren(h('h2', null, title), form, list);
+    const r = anchor.getBoundingClientRect();
+    box.showPopover();
+    const b = box.getBoundingClientRect();
+    const below = r.bottom + 4 + b.height <= window.innerHeight || r.top < b.height + 4;
+    box.style.left = `${Math.max(8, Math.min(r.left, document.documentElement.clientWidth - b.width - 8)) + window.scrollX}px`;
+    box.style.top = `${(below ? r.bottom + 4 : r.top - b.height - 4) + window.scrollY}px`;
+    field.focus({ preventScroll: true });
+  }
+  // tag names as links to their list, then the button that opens the editor
+  function tagCell(m) {
+    const edit = h('button', { type: 'button', class: 'edit-tags', 'data-k': `tags:${m.uid}`, 'aria-label': `Edit tags of ${clean(m.name)}` }, m.tags.length ? 'Edit' : 'Add tag');
+    edit.addEventListener('click', () => openTagEditor(edit, [m.uid], clean(m.name)));
+    const links = m.tags.map(t => h('button', { type: 'button', class: 'linkbtn', onclick: () => showTag(tagKey(t)) }, t));
+    return m.tags.length ? [h('span', { class: 'taglinks' }, links), edit] : [edit];
   }
 
+  // ---- map list ----
+  // `on`: always a column; the others are shown while the list is sorted by them. `dir`: first direction,
+  // `words`: names of the ascending and descending order. Sort values of null (never finished, no medal
+  // times) stay at the end in both directions.
+  const NUM = ['Lowest first', 'Highest first'], TIME = ['Shortest first', 'Longest first'], DATE = ['Oldest first', 'Newest first'], TEXT = ['A to Z', 'Z to A'];
+  const MEDAL_RANK = { bronze: 1, silver: 2, gold: 3, author: 4 };
+  const medalOf = m => medalFor(m, m.known);
+  const rateOf = m => (m.runs ? m.finishes / m.runs : null);
+  const gapOf = m => (m.known && m.author_time > 0 ? m.known - m.author_time : null);
+  const dash = () => h('span', { class: 'dim' }, '–');
+  const medalEl = g => h('span', { class: `medal ${g.cls}` }, g.name);
   const MAP_COLS = [
-    { key: 'name', label: 'Map', sort: m => clean(m.name).toLowerCase(), get: m => styled(m.name, 'a', { class: 'maplink', href: `#map/${encodeURIComponent(m.uid)}` }) },
-    { key: 'author', label: 'Author', sort: m => clean(m.author).toLowerCase(), get: m => styled(m.author) },
-    { key: 'medal', label: 'Medal', sort: m => { const g = m.known ? medalFor(m, m.known) : null; return g ? ['bronze', 'silver', 'gold', 'author'].indexOf(g.cls) : -1; }, get: m => medalMarker(m) },
-    { key: 'wall', label: 'Time on map', r: true, sort: m => m.wall, get: m => dur(m.wall) },
-    { key: 'active', label: 'Driving', r: true, sort: m => m.active, get: m => dur(m.active) },
-    { key: 'runs', label: 'Runs', r: true, sort: m => m.runs, get: m => count(m.runs) },
-    { key: 'finishes', label: 'Finishes', r: true, sort: m => m.finishes, get: m => count(m.finishes) },
-    { key: 'best', label: 'Best', r: true, sort: m => m.best ?? Infinity, get: m => (m.best ? race(m.best) : h('span', { class: 'dim' }, '–')) },
-    { key: 'last_played', label: 'Last played', r: true, sort: m => m.last_played || 0, get: m => date(m.last_played, true) },
-    { key: 'tags', label: 'Tags', sort: m => m.tags.join(',').toLowerCase(), get: m => tagChips(m.tags) },
+    { key: 'name', label: 'Map', on: true, cls: 'name', dir: 1, words: TEXT, sort: m => clean(m.name).toLowerCase(), get: m => styled(m.name, 'a', { href: `#map/${encodeURIComponent(m.uid)}`, title: clean(m.name) }) },
+    { key: 'author', label: 'Author', on: true, cls: 'author', dir: 1, words: TEXT, sort: m => (m.author === '–' ? null : clean(m.author).toLowerCase()), get: m => styled(m.author) },
+    { key: 'medal', label: 'Medal', on: true, dir: -1, words: NUM, sort: m => { const g = medalOf(m); return g ? MEDAL_RANK[g.cls] : null; }, get: m => { const g = medalOf(m); return g ? medalEl(g) : dash(); } },
+    { key: 'known', label: 'PB', on: true, r: true, dir: 1, words: TIME, sort: m => m.known, get: m => (m.known ? race(m.known) : dash()) },
+    { key: 'gap', label: 'Gap to author', r: true, dir: 1, words: ['Fastest first', 'Slowest first'], sort: gapOf, get: m => (gapOf(m) != null ? gapEl(gapOf(m)) : dash()) },
+    { key: 'author_time', label: 'Author time', r: true, dir: 1, words: TIME, sort: m => m.author_time || null, get: m => (m.author_time ? race(m.author_time) : dash()) },
+    { key: 'runs', label: 'Runs', on: true, r: true, dir: -1, words: NUM, sort: m => m.runs, get: m => count(m.runs) },
+    { key: 'finishes', label: 'Finishes', on: true, r: true, dir: -1, words: NUM, sort: m => m.finishes, get: m => count(m.finishes) },
+    { key: 'rate', label: 'Finish rate', r: true, dir: -1, words: NUM, sort: rateOf, get: m => (m.runs ? `${Math.round(rateOf(m) * 100)}%` : dash()) },
+    { key: 'resets', label: 'Resets', r: true, dir: -1, words: NUM, sort: m => m.resets, get: m => count(m.resets) },
+    { key: 'respawns', label: 'Respawns', r: true, dir: -1, words: NUM, sort: m => m.respawns, get: m => count(m.respawns) },
+    { key: 'sessions', label: 'Sessions', r: true, dir: -1, words: NUM, sort: m => m.sessions, get: m => count(m.sessions) },
+    { key: 'race', label: 'Race time', r: true, dir: -1, words: TIME, sort: m => m.race || null, get: m => (m.race ? dur(m.race) : dash()) },
+    { key: 'active', label: 'Driving', on: true, r: true, dir: -1, words: TIME, sort: m => m.active, get: m => dur(m.active) },
+    { key: 'wall', label: 'Time on map', on: true, r: true, dir: -1, words: TIME, sort: m => m.wall, get: m => dur(m.wall) },
+    { key: 'first_played', label: 'First played', r: true, dir: -1, words: DATE, sort: m => m.first_played, get: m => dateEl(m.first_played) },
+    { key: 'last_played', label: 'Last played', on: true, r: true, dir: -1, words: DATE, sort: m => m.last_played, get: m => dateEl(m.last_played) },
+    { key: 'tags', label: 'Tags', on: true, cls: 'tags', dir: 1, words: TEXT, sort: m => m.tags.join(',').toLowerCase() || null, get: tagCell },
   ];
+  const SORT_ORDER = ['last_played', 'first_played', 'active', 'wall', 'race', 'runs', 'finishes', 'rate', 'resets', 'respawns', 'sessions', 'medal', 'known', 'gap', 'author_time', 'name', 'author', 'tags'];
+  const colOf = key => MAP_COLS.find(c => c.key === key);
 
-  // sortable map table; `filter(m)` decides which rows are listed
-  function mapTable(list, filter) {
-    const col = MAP_COLS.find(c => c.key === sortKey) || MAP_COLS[0];
-    const data = list.filter(filter)
-      .sort((a, b) => { const x = col.sort(a), y = col.sort(b); return (x < y ? -1 : x > y ? 1 : 0) * sortDir; });
-    const thead = h('thead', null, h('tr', null, MAP_COLS.map(c => h('th', {
+  let sortKey = 'last_played', sortDir = -1, filterText = '', untagged = false, renaming = false, listScroll = 0;
+  const selTags = new Set();      // lower-case; a map must have all of them
+  const picked = new Set();       // uids ticked for tagging together
+  try {
+    const s = JSON.parse(localStorage.getItem(SORT_KEY));
+    if (s && colOf(s.key)) { sortKey = s.key; sortDir = s.dir === 1 ? 1 : -1; }
+  } catch (_) { /* default sort */ }
+  function setSort(key, dir) {
+    sortKey = key;
+    sortDir = dir;
+    try { localStorage.setItem(SORT_KEY, JSON.stringify({ key, dir })); } catch (_) { /* not remembered */ }
+    redrawPage();
+  }
+
+  // change what is listed, from the list itself or from a map page
+  function showList() {
+    renaming = false;
+    listScroll = 0;
+    if (route().page === 'overview') redrawPage(); else location.hash = '';
+  }
+  // list one tag; `combine` adds it to (or takes it out of) the tags already chosen
+  function showTag(key, combine = false) {
+    const on = !(combine && selTags.has(key));
+    if (!combine) selTags.clear();
+    if (on) selTags.add(key); else selTags.delete(key);
+    untagged = false;
+    showList();
+  }
+  function showAll(onlyUntagged) {
+    selTags.clear();
+    untagged = onlyUntagged;
+    showList();
+  }
+
+  const textMatch = m => {
+    const f = filterText.trim().toLowerCase();
+    return !f || clean(m.name).toLowerCase().includes(f) || clean(m.author).toLowerCase().includes(f) || m.tags.some(t => tagKey(t).includes(f));
+  };
+  const tagMatch = m => (untagged ? !m.tags.length : [...selTags].every(k => m.tags.some(t => tagKey(t) === k)));
+  function sorted(list) {
+    const col = colOf(sortKey);
+    return list.map(m => [col.sort(m), m]).sort(([x, a], [y, b]) => {
+      if (x == null || y == null) return (x == null) - (y == null);
+      return (x < y ? -1 : x > y ? 1 : 0) * sortDir || (b.last_played || 0) - (a.last_played || 0);
+    }).map(p => p[1]);
+  }
+
+  function mapTable(data, id) {
+    const cols = MAP_COLS.filter(c => c.on || c.key === sortKey);
+    const pick = (uid, on) => { if (on) picked.add(uid); else picked.delete(uid); };
+    const nPicked = data.filter(m => picked.has(m.uid)).length;
+    const all = h('input', { type: 'checkbox', 'data-k': `${id}:all`, 'aria-label': 'Select all listed maps' });
+    all.checked = nPicked > 0 && nPicked === data.length;
+    all.indeterminate = nPicked > 0 && nPicked < data.length;
+    all.addEventListener('change', () => { for (const m of data) pick(m.uid, all.checked); redrawPage(); });
+    const thead = h('thead', null, h('tr', null, h('th', { scope: 'col' }, all), cols.map(c => h('th', {
       class: c.r ? 'r' : null, scope: 'col', 'aria-sort': c.key === sortKey ? (sortDir > 0 ? 'ascending' : 'descending') : null,
-    }, h('button', { type: 'button', onclick: () => {
-      if (sortKey === c.key) sortDir = -sortDir; else { sortKey = c.key; sortDir = c.r ? -1 : 1; }
-      render();
-    } }, c.label)))));
-    const tbody = h('tbody', null, data.map(m => h('tr', {
-      class: 'clickable', onclick: ev => { if (!ev.target.closest('a')) location.hash = `#map/${encodeURIComponent(m.uid)}`; },
-    }, MAP_COLS.map(c => h('td', { class: c.r ? 'r' : null }, c.get(m))))));
-    const empty = data.length ? null : h('p', { class: 'muted', style: 'padding:0.75rem' }, 'No maps');
-    return h('div', { class: 'table-wrap' }, h('table', null, thead, tbody), empty);
+    }, h('button', { type: 'button', 'data-k': `${id}:${c.key}`, onclick: () => setSort(c.key, sortKey === c.key ? -sortDir : c.dir) }, c.label)))));
+    const tbody = h('tbody', null, data.map(m => {
+      const tick = h('input', { type: 'checkbox', 'data-k': `pick:${m.uid}`, 'aria-label': `Select ${clean(m.name)}` });
+      tick.checked = picked.has(m.uid);
+      tick.addEventListener('change', () => { pick(m.uid, tick.checked); redrawPage(); });
+      return h('tr', {
+        class: tick.checked ? 'clickable picked' : 'clickable',
+        onclick: ev => { if (!ev.target.closest('a, button, input')) location.hash = `#map/${encodeURIComponent(m.uid)}`; },
+      }, h('td', null, tick), cols.map(c => h('td', { class: [c.cls, c.r && 'r'].filter(Boolean).join(' ') || null }, c.get(m))));
+    }));
+    return h('div', { class: 'card maps' }, h('table', null, thead, tbody), data.length ? null : h('p', { class: 'none' }, 'No maps match.'));
+  }
+
+  const nMaps = n => `${count(n)} ${n === 1 ? 'map' : 'maps'}`;
+  function totalsCard(list) {
+    const t = D.sumMaps(list);
+    return h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Totals'), nMaps(t.maps)),
+      h('div', { class: 'card-body' }, facts([
+        ['Time on map', dur(t.wall)], ['Driving', dur(t.active)], ['Race time', t.race ? dur(t.race) : '–'], ['Runs', count(t.runs)],
+        ['Finishes', count(t.finishes)], ['Resets', count(t.resets)], ['Respawns', count(t.respawns)]])));
+  }
+
+  function tagsCard(maps) {
+    const tags = allTags();
+    const item = (k, label, n, on, click, title) => h('li', null, h('button', { type: 'button', 'data-k': `side:${k}`, 'aria-pressed': String(on), title, onclick: click }, h('span', null, label), h('span', null, count(n))));
+    return h('section', { class: 'card' }, h('h2', { class: 'card-head' }, 'Tags'),
+      h('ul', { class: 'taglist' },
+        item('all', 'All maps', maps.length, !selTags.size && !untagged, () => showAll(false)),
+        tags.map(t => item(`tag-${tagKey(t)}`, t, maps.filter(m => m.tags.some(x => tagKey(x) === tagKey(t))).length, selTags.has(tagKey(t)),
+          ev => showTag(tagKey(t), ev.ctrlKey || ev.metaKey), 'Ctrl+click to combine tags')),
+        tags.length ? item('untagged', 'Untagged', maps.filter(m => !m.tags.length).length, untagged, () => showAll(true)) : null),
+      tags.length ? null : h('p', { class: 'hint' }, 'No tags yet. Use Add tag in a row, or tick several maps.'),
+      tagsSaved ? null : h('p', { class: 'hint error' }, 'This browser is not storing tags for this page. Export them before closing it.'),
+      h('div', { class: 'card-foot' },
+        h('button', { type: 'button', class: 'linkbtn', onclick: exportTags }, 'Export'),
+        h('button', { type: 'button', class: 'linkbtn', onclick: importTags }, 'Import')));
+  }
+
+  function listBar(n) {
+    const names = allTags().filter(t => selTags.has(tagKey(t)));
+    const bar = h('div', { class: 'listbar' });
+    if (renaming && names.length === 1) {
+      const field = h('input', { class: 'field', type: 'text', value: names[0], maxlength: 40, 'aria-label': 'Tag name', 'data-k': 'rename' });
+      field.addEventListener('keydown', ev => { if (ev.key === 'Escape') { renaming = false; redrawPage(); } });
+      bar.append(h('form', { class: 'right', style: 'margin:0', onsubmit: ev => {
+        ev.preventDefault();
+        const to = splitTags(field.value)[0];
+        if (!to) return;
+        replaceTag(tagKey(names[0]), to);
+        showTag(tagKey(to));
+      } }, field, h('button', { type: 'submit', class: 'btn' }, 'Rename')));
+    } else {
+      bar.append(h('h1', null, untagged ? 'Untagged' : names.join(' + ') || 'All maps'), h('span', { class: 'dim' }, nMaps(n)));
+      if (names.length === 1) {
+        bar.append(h('button', { type: 'button', class: 'linkbtn', 'data-k': 'rename', onclick: () => { renaming = true; redrawPage(); focusKey($('view'), 'rename'); } }, 'Rename'),
+          h('button', { type: 'button', class: 'linkbtn', onclick: () => {
+            if (!window.confirm(`Remove the tag "${names[0]}" from every map?`)) return;
+            replaceTag(tagKey(names[0]), null);
+            showAll(false);
+          } }, 'Delete'));
+      }
+    }
+    const right = h('div', { class: 'right' });
+    if (picked.size) {
+      const edit = h('button', { type: 'button', class: 'btn btn-primary', 'data-k': 'picked' }, `Tag ${count(picked.size)} selected`);
+      edit.addEventListener('click', () => openTagEditor(edit, [...picked], nMaps(picked.size)));
+      right.append(edit, h('button', { type: 'button', class: 'btn', onclick: () => { picked.clear(); redrawPage(); } }, 'Clear selection'));
+    }
+    const sel = h('select', { class: 'field', 'data-k': 'sort' }, SORT_ORDER.map(k => h('option', { value: k, selected: k === sortKey }, colOf(k).label)));
+    sel.addEventListener('change', () => setSort(sel.value, colOf(sel.value).dir));
+    right.append(h('label', null, 'Sort by', sel),
+      h('button', { type: 'button', class: 'btn', 'data-k': 'dir', title: 'Reverse the order', onclick: () => setSort(sortKey, -sortDir) }, colOf(sortKey).words[sortDir > 0 ? 0 : 1]));
+    bar.append(right);
+    return bar;
   }
 
   function renderOverview(view) {
     drawers.length = 0;
-    const o = D.overview(state.db, state.schema);
-    view.append(h('h1', null, 'All maps'));
-    view.append(totalsEl(o.totals));
-
-    const tags = D.tagList(o.maps);
-    for (const t of [...selTags]) if (!tags.some(x => x.toLowerCase() === t)) selTags.delete(t);
-    const holder = h('div');
-    const textMatch = m => {
-      const f = filterText.trim().toLowerCase();
-      return !f || clean(m.name).toLowerCase().includes(f) || clean(m.author).toLowerCase().includes(f)
-        || m.tags.some(t => t.toLowerCase().includes(f));
-    };
-    const tagMatch = m => [...selTags].every(t => m.tags.some(x => x.toLowerCase() === t));
-    const draw = () => holder.replaceChildren(mapTable(o.maps, m => textMatch(m) && tagMatch(m)));
-
-    const tools = h('div', { class: 'table-tools' }, h('h2', null, 'Maps'),
-      h('input', { class: 'search', type: 'search', value: filterText, 'aria-label': 'Filter maps',
-        oninput: ev => { filterText = ev.target.value; draw(); } }));
-    if (tags.length) {
-      tools.append(h('div', { class: 'chips', role: 'group', 'aria-label': 'Tags' }, tags.map(t => {
-        const key = t.toLowerCase();
-        const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': selTags.has(key) ? 'true' : 'false' }, t);
-        b.addEventListener('click', () => {
-          if (selTags.has(key)) selTags.delete(key); else selTags.add(key);
-          b.setAttribute('aria-pressed', selTags.has(key) ? 'true' : 'false');
-          draw();
-        });
-        return b;
-      })));
-    }
-    view.append(tools, holder);
-    draw();
-
-    // hidden maps: only after an explicit confirmation; forgotten on reload. The button is there whether or
-    // not any map is hidden, so it says nothing about them.
-    if (!state.schema.hasHidden) return;
-    const hiddenSection = h('section', { class: 'hidden-maps' });
-    view.append(hiddenSection);
-    const drawHidden = () => {
-      if (!state.revealed) {
-        hiddenSection.replaceChildren(h('button', { type: 'button', class: 'btn', onclick: () => {
-          if (window.confirm('Show hidden maps?')) { state.revealed = true; drawHidden(); }
-        } }, 'Hidden maps'));
-        return;
-      }
-      hiddenSection.replaceChildren(
-        h('div', { class: 'table-tools' }, h('h2', null, 'Hidden'),
-          h('button', { type: 'button', class: 'btn', onclick: () => { state.revealed = false; drawHidden(); } }, 'Hide')),
-        totalsEl(o.hiddenTotals),
-        mapTable(o.hidden, textMatch));
-    };
-    drawHidden();
+    document.title = 'Stats++';
+    const side = h('div', { class: 'side' }), list = h('div');
+    view.append(h('div', { class: 'browse' }, side, list));
+    redrawPage = () => keepFocus(view, () => {
+      const o = state.overview;
+      const known = new Set(allTags().map(tagKey));
+      for (const k of [...selTags]) if (!known.has(k)) selTags.delete(k);
+      if (!known.size) untagged = false;
+      const data = sorted(o.maps.filter(m => textMatch(m) && tagMatch(m)));
+      side.replaceChildren(tagsCard(o.maps), totalsCard(data));
+      list.replaceChildren(listBar(data.length), mapTable(data, 'maps'));
+      // hidden maps (older databases): only after an explicit confirmation; forgotten on reload. The button is
+      // there whether or not any map is hidden, so it says nothing about them.
+      if (!state.schema.hasHidden) return;
+      const toggle = h('button', { type: 'button', class: 'btn', 'data-k': 'hidden', onclick: () => {
+        if (!state.revealed && !window.confirm('Show hidden maps?')) return;
+        state.revealed = !state.revealed;
+        if (!state.revealed) for (const m of o.hidden) picked.delete(m.uid);
+        redrawPage();
+      } }, state.revealed ? 'Hide' : 'Hidden maps');
+      const hidden = state.revealed ? sorted(o.hidden.filter(m => textMatch(m) && tagMatch(m))) : [];
+      list.append(h('section', { class: 'hidden-maps' },
+        h('div', { class: 'listbar' }, state.revealed ? [h('h2', null, 'Hidden'), h('span', { class: 'dim' }, `${nMaps(hidden.length)}, ${dur(D.sumMaps(hidden).wall)} on map`)] : null, toggle),
+        state.revealed ? mapTable(hidden, 'hidden') : null));
+    });
+    redrawPage();
   }
 
   // ---- map page ----
   function renderMap(view, uid) {
     drawers.length = 0;
+    redrawPage = () => {};
     const d = D.mapDetail(state.db, state.schema, uid);
-    view.append(h('a', { class: 'back', href: '#' }, 'All maps'));
-    if (!d || (d.map.hidden && !state.revealed)) { view.append(h('p', null, '–')); return; }
+    const listed = state.overview.maps.concat(state.overview.hidden).find(x => x.uid === uid);
+    if (!d || !listed || (d.map.hidden && !state.revealed)) {
+      view.append(h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, h('a', { href: '#' }, 'Maps')), h('p', null, 'This map is not in the open database.'));
+      return;
+    }
     const m = d.map, c = d.counts, tm = d.timers;
-    view.append(h('div', { class: 'map-head' },
-      h('div', null, styled(m.name, 'h1'), styled(m.author, 'p', { class: 'sub' }), m.tags.length ? tagChips(m.tags) : null),
-      h('p', { class: 'uid' }, m.uid)));
+    document.title = `${clean(m.name)} - Stats++`;
+    view.append(h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, h('a', { href: '#' }, 'Maps'), h('span', null, clean(m.name))));
 
-    // timing board: best known time and the medal ladder
+    // best known time and its distance to each medal
     const gamePb = m.game_pb_at_first_seen > 0 ? m.game_pb_at_first_seen : null;
     const best = c.best > 0 ? c.best : null;
-    const known = [best, gamePb].filter(Boolean);
-    const shown = known.length ? Math.min(...known) : null;
-    const board = h('section', { class: 'board', 'aria-label': 'Best time' },
-      h('div', null,
-        h('p', { class: 'label' }, best && best === shown ? 'Best recorded finish' : gamePb ? 'Game PB at first visit' : 'Best time'),
-        h('p', { class: 'time' }, shown ? race(shown) : '–'),
-        h('p', { class: 'note' }, best && gamePb && best !== shown ? `Best recorded finish ${race(best)}` : best && medalFor(m, best) ? medalFor(m, best).name : '')),
-      ladder(m, best, gamePb));
-    view.append(board);
+    const shown = D.bestKnown(best, gamePb);
+    const got = medalFor(m, shown);
+    const medals = MEDALS.filter(([, , k]) => m[k] > 0);
+    const tags = h('dd');
+    redrawPage = () => keepFocus(tags, () => tags.replaceChildren(...tagCell(listed)));
+    redrawPage();
+    const info = h('section', { class: 'card info' },
+      h('div', { class: 'card-head map-title' }, styled(m.name, 'h1'), h('p', null, 'by ', styled(m.author))),
+      h('div', { class: 'card-body' },
+        h('p', { class: 'besttime' }, h('strong', null, shown ? race(shown) : '–'), got ? medalEl(got) : null,
+          h('span', null, !shown ? 'No finish time recorded' : best === shown ? 'Best recorded finish' : `Game PB at first visit${best ? `, best recorded ${race(best)}` : ''}`)),
+        h('dl', { class: 'facts' }, h('dt', null, 'Tags'), tags, h('dt', null, 'UID'), h('dd', { class: 'uid' }, m.uid))),
+      medals.length ? tableEl([
+        { label: 'Medal', get: ([cls, name]) => medalEl({ cls, name }) },
+        { label: 'Time', r: true, get: ([, , k]) => race(m[k]) },
+        { label: 'Your gap', r: true, get: ([, , k]) => (shown ? gapEl(shown - m[k]) : dash()) },
+      ], medals) : null);
 
-    const rate = c.started > 0 ? `${Math.round(c.finishes / c.started * 100)}%` : '–';
-    const tiles = [
-      ['Time on map', dur(tm.wall)],
-      ['Driving time', dur(tm.active)],
-      ['Race time', dur(c.race)],
-      ['Sessions', count(tm.sessions)],
-      ['Runs', count(c.runs)],
-      ['Finishes', count(c.finishes)],
-      ['Resets', count(c.resets)],
-      ['Respawns', count(c.respawns)],
-      ['Finish rate', rate],
-      ['First finish', d.firstFinish ? race(d.firstFinish.finish_ms) : '–', d.firstFinish ? date(d.firstFinish.at) : null],
-      ['Last finish', d.finishes.length ? race(d.finishes[d.finishes.length - 1].finish_ms) : '–'],
-      ['Average finish', c.avg_finish ? race(c.avg_finish) : '–'],
-      ['Best no-respawn', d.bestNoRespawn ? race(d.bestNoRespawn.ms) : '–', d.bestNoRespawn ? date(d.bestNoRespawn.at) : null],
-      ['Game PB at first visit', gamePb ? race(gamePb) : '–', gamePb && m.first_seen ? date(m.first_seen) : null],
-    ];
-    view.append(h('dl', { class: 'tiles' }, tiles.map(([k, v, s]) => h('div', null, h('dt', null, k), h('dd', null, v, s ? h('small', null, s) : null)))));
+    const last = d.finishes[d.finishes.length - 1];
+    const small = t => (t ? h('small', null, date(t)) : null);
+    const stats = h('section', { class: 'card info' }, h('h2', { class: 'card-head' }, 'Statistics'),
+      h('div', { class: 'card-body' }, facts([
+        ['Time on map', dur(tm.wall)], ['Runs', count(c.runs)],
+        ['Driving', dur(tm.active)], ['Finishes', count(c.finishes)],
+        ['Race time', c.race ? dur(c.race) : '–'], ['Resets', count(c.resets)],
+        ['Sessions', count(tm.sessions)], ['Respawns', count(c.respawns)],
+        ['First played', date(listed.first_played)], ['Finish rate', c.runs ? `${Math.round(c.finishes / c.runs * 100)}%` : '–'],
+        ['Last played', date(listed.last_played)], ['Average finish', c.avg_finish ? race(c.avg_finish) : '–'],
+        ['First finish', d.firstFinish ? race(d.firstFinish.finish_ms) : '–', d.firstFinish && small(d.firstFinish.at)],
+        ['Last finish', last ? race(last.finish_ms) : '–', last && small(last.at)],
+        ['No-respawn best', d.bestNoRespawn ? race(d.bestNoRespawn.ms) : '–', d.bestNoRespawn && small(d.bestNoRespawn.at)],
+        ['PB at first visit', gamePb ? race(gamePb) : '–'],
+      ], 'stats')));
 
     // x axis of the PB and rank charts: redraws only those
     xCharts.length = 0;
-    const xSel = h('select', { class: 'select', 'aria-label': 'X axis' },
-      X_MODES.map(([v, l]) => h('option', { value: v, selected: state.xMode === v }, l)));
+    const xSel = h('select', { class: 'field' }, X_MODES.map(([v, l]) => h('option', { value: v, selected: state.xMode === v }, l)));
     xSel.addEventListener('change', () => { state.xMode = xSel.value; for (const f of xCharts) f(); });
-    view.append(h('div', { class: 'charts-tools' }, h('label', null, 'X axis', xSel)));
-    const charts = h('div', { class: 'charts' });
-    view.append(charts);
-    charts.append(pbPanel(d), rankPanel(d), resetsPanel(d), respawnsPanel(d), positionsPanel(d));
-    view.append(cpBlock(d), sessionsBlock(d), runsBlock(d));
+    const pb = pbPanel(d), rank = d.ranks.length ? rankPanel(d) : null;
+    if (xCharts.length) pb.querySelector('.card-head').append(h('label', null, 'X axis ', xSel));
+    view.append(h('div', { class: 'mappage' },
+      h('div', { class: 'stack' }, info, pb, resetsPanel(d), rank), h('div', { class: 'stack' }, stats, positionsPanel(d), respawnsPanel(d)),
+      cpBlock(d), sessionsBlock(d), runsBlock(d)));
     requestAnimationFrame(flushCharts);
-  }
-
-  function ladder(m, best, gamePb) {
-    const medals = MEDALS.filter(([, , k]) => m[k] > 0).map(([cls, name, k]) => ({ cls, name, ms: m[k] }));
-    if (!medals.length) return h('div');
-    // faster times to the right; the range spans the medals and the marked times
-    const vals = medals.map(x => x.ms).concat([best, gamePb].filter(Boolean));
-    const lo = Math.min(...vals), hi = Math.max(...vals);
-    const pad = (hi - lo) * 0.06 || 1000;
-    const pos = ms => `${((hi + pad - ms) / (hi - lo + 2 * pad)) * 100}%`;
-    const box = h('div', { class: 'ladder', role: 'img', 'aria-label': `Medal ladder: ${medals.map(x => `${x.name} ${race(x.ms)}`).join(', ')}${best ? `; best recorded ${race(best)}` : ''}` },
-      h('div', { class: 'track' }));
-    for (const x of medals) box.append(h('div', { class: 'tick', style: `left:${pos(x.ms)};--c:var(--medal-${x.cls})` }, h('span', null, x.name), h('b', null, race(x.ms))));
-    if (best) box.append(h('div', { class: 'you', style: `left:${pos(best)}` }, 'You'));
-    // the game PB marker is labeled only when it would not collide with "You"
-    if (gamePb && gamePb !== best) {
-      const close = best && Math.abs(gamePb - best) / (hi - lo + 2 * pad) < 0.12;
-      box.append(h('div', { class: 'you game', style: `left:${pos(gamePb)}`, title: `Game PB at first visit ${race(gamePb)}` }, close ? '' : 'Game PB'));
-    }
-    return box;
   }
 
   // x of a time-plot point for the chosen x axis (state.xMode), and the chart options it needs
@@ -1134,11 +1373,11 @@ const TMSCharts = (() => {
     const p = panel('PB progression');
     // finishes with at least one respawn, at their no-respawn time
     const nrFins = d.finishes.filter(f => f.respawns > 0 && f.no_respawn_ms != null);
-    if (d.pbSteps.length + d.finishes.length < 2) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    if (d.pbSteps.length + d.finishes.length < 2) { p.append(h('p', { class: 'none' }, 'No data')); return p; }
     const keys = [{ label: 'PB', color: 'var(--series-1)' }, { label: 'Finish', color: 'var(--series-2)', kind: 'dot' }];
     const head = h('div', { class: 'panel-tools' });
     const legendBox = h('div');
-    const btn = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(state.noRespawn) }, 'No-respawn times');
+    const btn = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(state.noRespawn) }, 'No-respawn times');
     btn.disabled = !nrFins.length;
     head.append(legendBox, btn);
     p.append(head);
@@ -1174,7 +1413,6 @@ const TMSCharts = (() => {
 
   function rankPanel(d) {
     const p = panel('Leaderboard position');
-    if (!d.ranks.length) { p.append(h('p', { class: 'none' }, '–')); return p; }
     const zones = [];
     for (const r of d.ranks) if (!zones.includes(r.zone_name)) zones.push(r.zone_name);
     zones.sort((a, b) => (a === 'World' ? -1 : b === 'World' ? 1 : 0));
@@ -1202,7 +1440,7 @@ const TMSCharts = (() => {
 
   function resetsPanel(d) {
     const p = panel('Resets by highest CP');
-    if (!d.resetsByCp.length) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    if (!d.resetsByCp.length) { p.append(h('p', { class: 'none' }, 'No data')); return p; }
     const maxCp = Math.max(...d.resetsByCp.map(r => r.cp));
     const bars = [];
     for (let i = 0; i <= maxCp; i++) bars.push({ x: String(i), y: (d.resetsByCp.find(r => r.cp === i) || { n: 0 }).n });
@@ -1213,7 +1451,7 @@ const TMSCharts = (() => {
 
   function respawnsPanel(d) {
     const p = panel('Respawns by CP');
-    if (!d.respawnsByCp.length) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    if (!d.respawnsByCp.length) { p.append(h('p', { class: 'none' }, 'No data')); return p; }
     const maxCp = Math.max(...d.respawnsByCp.map(r => r.cp));
     const bars = [];
     for (let i = 0; i <= maxCp; i++) bars.push({ x: String(i), y: (d.respawnsByCp.find(r => r.cp === i) || { n: 0 }).n });
@@ -1223,9 +1461,9 @@ const TMSCharts = (() => {
   }
 
   function positionsPanel(d) {
-    const p = panel('Reset and respawn positions', true);
+    const p = panel('Reset and respawn positions');
     const path = d.path;
-    if (!d.positions.length && !path) { p.append(h('p', { class: 'none' }, '–')); return p; }
+    if (!d.positions.length && !path) { p.append(h('p', { class: 'none' }, 'No data')); return p; }
     const resets = d.positions.filter(q => q.kind === 'reset');
     const resp = d.positions.filter(q => q.kind === 'respawn');
     const info = q => `Run ${q.run_no ?? '–'} · CP ${q.cp ?? '–'}${q.speed != null ? ` · ${Math.round(q.speed)} km/h` : ''}`;
@@ -1240,7 +1478,7 @@ const TMSCharts = (() => {
     keys.push({ label: `Reset (${resets.length})`, color: 'var(--series-1)', kind: 'dot' }, { label: `Respawn (${resp.length})`, color: 'var(--series-2)', kind: 'diamond' });
     // rotation (degrees), kept across redraws of this page
     const view = { yaw: 0, pitch: 90 };
-    const top = h('button', { type: 'button', class: 'chip' }, 'Top view');
+    const top = h('button', { type: 'button', class: 'btn' }, 'Top view');
     p.append(h('div', { class: 'panel-tools' }, legend(keys), top));
     const marks = d.marks.map(m => ({ cp: m.cp, x: m.x, y: m.y, z: m.z, finish: !!m.is_finish }));
     const pt = q => ({ x: q.x, y: q.y, z: q.z, info: info(q) });
@@ -1260,8 +1498,8 @@ const TMSCharts = (() => {
   }
 
   function cpBlock(d) {
-    const s = h('section', { class: 'block' }, h('h2', null, 'Checkpoints'));
-    if (!d.cpTable.length) { s.append(h('p', { class: 'muted' }, '–')); return s; }
+    const s = h('section', { class: 'card panel wide' }, h('h2', { class: 'card-head' }, 'Checkpoints'));
+    if (!d.cpTable.length) { s.append(h('p', { class: 'none' }, 'No data')); return s; }
     s.append(tableEl([
       { label: 'CP', get: r => (r.is_finish ? `${r.cp} (finish)` : r.cp) },
       { label: 'Passed', r: true, get: r => count(r.n) },
@@ -1274,7 +1512,7 @@ const TMSCharts = (() => {
   }
 
   function sessionsBlock(d) {
-    const s = h('section', { class: 'block' }, h('h2', null, 'Sessions'));
+    const s = h('section', { class: 'card panel wide' }, h('h2', { class: 'card-head' }, 'Sessions'));
     s.append(tableEl([
       { label: 'Started', get: r => date(r.started_at, true) },
       { label: 'Mode', get: r => r.mode || '–' },
@@ -1290,8 +1528,8 @@ const TMSCharts = (() => {
   }
 
   function runsBlock(d) {
-    const s = h('section', { class: 'block' }, h('h2', null, 'Runs'));
-    if (!d.runs.length) { s.append(h('p', { class: 'muted' }, '–')); return s; }
+    const s = h('section', { class: 'card panel wide' }, h('h2', { class: 'card-head' }, 'Runs'));
+    if (!d.runs.length) { s.append(h('p', { class: 'none' }, 'No data')); return s; }
     const cols = ['', 'Date', 'Ended', 'Duration', 'Finish', 'No-respawn', 'Max CP', 'Respawns', 'PB', 'Rank', 'Driving', 'Distance'];
     const tbody = h('tbody');
     for (const r of d.runs) {
@@ -1299,13 +1537,13 @@ const TMSCharts = (() => {
       const tr = h('tr', { class: r.events ? 'clickable' : null, tabindex: r.events ? 0 : null, 'aria-expanded': r.events ? 'false' : null },
         h('td', null, chev),
         h('td', null, date(r.started_at, true)),
-        h('td', null, h('span', { class: `tag ${r.end_reason}` }, r.end_reason)),
+        h('td', null, r.end_reason),
         h('td', { class: 'r' }, race(r.duration_ms)),
         h('td', { class: 'r' }, r.finish_ms ? race(r.finish_ms) : h('span', { class: 'dim' }, '–')),
         h('td', { class: 'r' }, r.no_respawn_ms != null ? race(r.no_respawn_ms) : h('span', { class: 'dim' }, '–')),
         h('td', { class: 'r' }, r.max_cp),
         h('td', { class: 'r' }, r.respawns),
-        h('td', null, r.is_pb ? h('span', { class: 'tag pb' }, 'PB') : ''),
+        h('td', null, r.is_pb ? h('span', { class: 'pb' }, 'PB') : ''),
         h('td', { class: 'r' }, r.world_rank ? `#${count(r.world_rank)}` : h('span', { class: 'dim' }, '–')),
         h('td', { class: 'r' }, r.active_ms != null ? dur(r.active_ms) : h('span', { class: 'dim' }, '–')),
         h('td', { class: 'r' }, r.distance != null ? dist(r.distance) : h('span', { class: 'dim' }, '–')));
@@ -1360,7 +1598,28 @@ const TMSCharts = (() => {
     const f = e.dataTransfer.files[0];
     if (f) { state.handle = null; await loadBytes(await f.arrayBuffer(), f.name); }
   });
-  window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+  // opening a map and coming back keeps the place in the list
+  history.scrollRestoration = 'manual';
+  let page = route().page;
+  window.addEventListener('scroll', () => { if (page === 'overview' && route().page === 'overview') listScroll = window.scrollY; }, { passive: true });
+  window.addEventListener('hashchange', () => {
+    const y = listScroll;
+    page = route().page;
+    render();
+    window.scrollTo(0, page === 'overview' ? y : 0);
+  });
+  $('search').addEventListener('input', () => { filterText = $('search').value; showList(); });
+  window.addEventListener('keydown', ev => {
+    if ((ev.key !== 's' && ev.key !== '/') || ev.ctrlKey || ev.metaKey || ev.altKey || !state.db || ev.target.closest('input, select, textarea')) return;
+    ev.preventDefault();
+    $('search').focus();
+    $('search').select();
+  });
+  $('tag-editor').addEventListener('toggle', ev => {
+    const a = document.activeElement;
+    if (ev.newState === 'closed' && editorKey && (a === document.body || $('tag-editor').contains(a))) focusKey($('view'), editorKey);
+  });
+  window.addEventListener('storage', ev => { if (ev.key === TAGS_KEY && state.db) { readTags(); applyTags(); redrawPage(); } });
 
   (async () => {
     sqlReady();
