@@ -273,6 +273,7 @@ class MapSession
         writtenActive = -1;
         active = true;
         token++;
+        Overview::MarkDirty();
 
         startnew(PbLookupCoro);
         DebugLog("map enter " + meta.uid + ", session " + sessionId + (meta.online ? ", online" : ", solo"));
@@ -289,6 +290,7 @@ class MapSession
         Db::Checkpoint();
         active = false;
         token++;
+        Overview::OnMapLeave();
         DebugLog("map leave " + meta.uid);
     }
 
@@ -329,6 +331,7 @@ class MapSession
 
         if (run.endReason == END_FINISH && run.finishMs != NULL_INT)
             hist.RecordFinish(run);
+        Overview::MarkDirty();
     }
 
     int64 LiveRaceMs()
@@ -394,8 +397,10 @@ void PbLookupCoro()
         if (pb > 0) {
             if (g_map.best < 0 || pb < g_map.best)
                 g_map.best = pb;
-            if (firstVisit && g_map.sess.finishes == 0)
+            if (firstVisit && g_map.sess.finishes == 0) {
                 Db::SetFirstSeenPb(uid, pb);
+                Overview::MarkDirty();
+            }
             return;
         }
     }

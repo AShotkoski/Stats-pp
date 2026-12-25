@@ -59,6 +59,27 @@ namespace Db
         FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL
         ORDER BY id DESC LIMIT 1""";
 
+    // map overview charts (loaded on demand when the overview window is open)
+    const string SQL_OVERVIEW_MAP = "SELECT first_seen, game_pb_at_first_seen FROM maps WHERE uid = ?";
+    const string SQL_OVERVIEW_RUNS = """
+        SELECT finish_ms, no_respawn_ms, respawns, is_pb, COALESCE(ended_at, started_at) AS at
+        FROM runs
+        WHERE map_uid = ?
+        ORDER BY id ASC""";
+    const string SQL_OVERVIEW_RESETS = """
+        SELECT max_cp AS cp, COUNT(*) AS n
+        FROM runs
+        WHERE map_uid = ? AND end_reason = 'reset' AND max_cp IS NOT NULL
+        GROUP BY max_cp
+        ORDER BY max_cp ASC""";
+    const string SQL_OVERVIEW_RESPAWNS = """
+        SELECT e.cp AS cp, COUNT(*) AS n
+        FROM events e
+        JOIN runs r ON r.id = e.run_id
+        WHERE r.map_uid = ? AND e.type = 'respawn' AND e.cp IS NOT NULL
+        GROUP BY e.cp
+        ORDER BY e.cp ASC""";
+
     const string SQL_EVENTS_HEAD = "INSERT INTO events (run_id, seq, type, cp, lap, race_ms, speed, front_speed, x, y, z) VALUES ";
     const string SQL_EVENT_ROW = """
         (?, ?, ?,
@@ -433,6 +454,95 @@ namespace Db
             statement.Bind(1, uid);
             if (statement.NextRow())
                 history.bestNoRespMs = statement.GetColumnInt64("b");
+        }
+    }
+
+    void LoadCpCounts(const string &in sql, const string &in uid, array<int64>@ counts)
+    {
+        auto statement = db.Prepare(sql);
+        statement.Bind(1, uid);
+        while (statement.NextRow()) {
+            int64 cp = statement.GetColumnInt64("cp");
+            int64 n = statement.GetColumnInt64("n");
+            if (cp < 0 || cp > 10000)
+                continue;
+            if (uint(cp) >= counts.Length) {
+                uint oldLen = counts.Length;
+                counts.Resize(uint(cp) + 1);
+                for (uint i = oldLen; i < counts.Length; i++)
+                    counts[i] = 0;
+            }
+            counts[uint(cp)] = n;
+        }
+    }
+
+    bool LoadOverview(const string &in uid, OverviewData@ data)
+    {
+        data.Clear();
+        if (!ok)
+            return false;
+        try {
+            {
+                auto statement = db.Prepare(SQL_OVERVIEW_MAP);
+                statement.Bind(1, uid);
+                if (statement.NextRow()) {
+                    data.firstSeen = statement.GetColumnInt64("first_seen");
+                    int64 pb = statement.GetColumnInt64("game_pb_at_first_seen");
+                    data.gamePb = pb > 0 ? pb : -1;
+                }
+            }
+            {
+                auto statement = db.Prepare(SQL_OVERVIEW_RUNS);
+                statement.Bind(1, uid);
+                while (statement.NextRow()) {
+                    data.totalRuns++;
+                    int64 finishMs = statement.GetColumnInt64("finish_ms");
+                    if (finishMs <= 0)
+                        continue;
+                    data.totalFinishes++;
+                    FinishPoint@ f = FinishPoint();
+                    f.runNo = data.totalRuns;
+                    f.finNo = data.totalFinishes;
+                    f.at = statement.GetColumnInt64("at");
+                    f.finishMs = finishMs;
+                    int64 nr = statement.GetColumnInt64("no_respawn_ms");
+                    f.noRespawnMs = nr > 0 ? nr : -1;
+                    f.respawns = int(statement.GetColumnInt64("respawns"));
+                    f.isPb = statement.GetColumnInt64("is_pb") != 0;
+                    data.finishes.InsertLast(f);
+                }
+            }
+
+            // PB progression: game PB at first visit, then running best across finishes.
+            int64 best = -1;
+            if (data.gamePb > 0) {
+                best = data.gamePb;
+                PbStep@ step = PbStep();
+                step.at = data.firstSeen > 0 ? data.firstSeen : (data.finishes.Length > 0 ? data.finishes[0].at : 0);
+                step.ms = best;
+                step.fromGame = true;
+                data.pbSteps.InsertLast(step);
+            }
+            for (uint i = 0; i < data.finishes.Length; i++) {
+                FinishPoint@ f = data.finishes[i];
+                if (best < 0 || f.finishMs < best) {
+                    best = f.finishMs;
+                    PbStep@ step = PbStep();
+                    step.runNo = f.runNo;
+                    step.finNo = f.finNo;
+                    step.at = f.at;
+                    step.ms = best;
+                    data.pbSteps.InsertLast(step);
+                }
+            }
+
+            LoadCpCounts(SQL_OVERVIEW_RESETS, uid, data.resetsByCp);
+            LoadCpCounts(SQL_OVERVIEW_RESPAWNS, uid, data.respawnsByCp);
+            data.uid = uid;
+            return true;
+        } catch {
+            Fail("LoadOverview", getExceptionInfo());
+            return false;
         }
     }
 }
