@@ -700,7 +700,10 @@ class RunTracker
     int endReason = END_RESET;
     int durationMs = 0;
     int finishMs = NULL_INT;
-    int noRespawnMs = NULL_INT; // finish minus the time lost to respawns 
+    int noRespawnMs = NULL_INT; // finish minus the time lost to respawns
+    int respawnLostMs = 0;      // time lost to respawns so far in this run
+    int lastRespawnCp = -1;
+    int lastRespawnMs = 0;      // race time of the last respawn that moved the car's release
     bool isPb = false;
     bool hasEnd = false;
     float endX = 0;
@@ -735,6 +738,9 @@ class RunTracker
         respawns = 0;
         finishMs = NULL_INT;
         noRespawnMs = NULL_INT;
+        respawnLostMs = 0;
+        lastRespawnCp = -1;
+        lastRespawnMs = 0;
         isPb = false;
         hasEnd = false;
 
@@ -878,10 +884,9 @@ class RunTracker
 
             if (isFinish) {
                 finishMs = splitMs;
-                if (finishMs > 0 && player.TimeLostToRespawns < uint(finishMs))
-                    noRespawnMs = finishMs - int(player.TimeLostToRespawns);
-                else
-                    noRespawnMs = NULL_INT;
+                // The counts differ if we joined mid-run or MLFeed missed a reset. Leave the time unknown then.
+                if (respawns == int(player.NbRespawnsRequested) && respawnLostMs < finishMs)
+                    noRespawnMs = finishMs - respawnLostMs;
                 trackedCp = player.CpCount;
                 trackedResp = player.NbRespawnsRequested;
                 EndRun(END_FINISH, vehicle, now);
@@ -902,6 +907,7 @@ class RunTracker
         int respawnTimeMs = int(player.LastRespawnRaceTime);
         if (respawnCp > 0)
             respawnTimeMs = Math::Max(0, respawnTimeMs - 1000);
+        AddRespawnLoss(respawnCp, respawnTimeMs, player.LastCpTime);
 
         vehicle.Pick(now);
         if (vehicle.pickValid)
@@ -910,6 +916,24 @@ class RunTracker
         else
             ev.Add(EV_RESPAWN, respawnCp, NULL_INT, respawnTimeMs,
                 NULL_REAL, NULL_REAL, NULL_REAL, NULL_REAL, NULL_REAL);
+    }
+
+    // Time lost at a checkpoint runs from its split to the last respawn there, plus the one second freeze from CP1 onward.
+    void AddRespawnLoss(int respawnCp, int respawnTimeMs, int cpTimeMs)
+    {
+        respawnTimeMs = Math::Max(cpTimeMs, respawnTimeMs);
+        bool sameCp = respawnCp == lastRespawnCp;
+        // A second press during the freeze gives a standing respawn, but the car is still released at the same time.
+        if (sameCp && respawnCp > 0 && respawnTimeMs - lastRespawnMs < 1000)
+            return;
+
+        if (sameCp)
+            respawnLostMs += respawnTimeMs - lastRespawnMs;
+        else
+            respawnLostMs += respawnTimeMs - cpTimeMs + (respawnCp > 0 ? 1000 : 0);
+
+        lastRespawnCp = respawnCp;
+        lastRespawnMs = respawnTimeMs;
     }
 
     void EndRun(int reason, VehicleSampler@ vehicle, uint64 now)
