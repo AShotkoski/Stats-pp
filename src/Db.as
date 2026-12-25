@@ -33,7 +33,7 @@ namespace Db
                COALESCE(SUM(end_reason = 'reset'), 0) AS rst,
                COALESCE(SUM(respawns), 0) AS resp,
                COALESCE(SUM(duration_ms), 0) AS race,
-               COALESCE(MIN(finish_ms), -1) AS best
+               COALESCE(MIN(CASE WHEN finish_ms > 0 THEN finish_ms END), -1) AS best
         FROM runs
         WHERE map_uid = ?""";
 
@@ -53,7 +53,7 @@ namespace Db
         SELECT finish_ms, ended_at
         FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL
         ORDER BY id ASC LIMIT 1""";
-    const string SQL_BEST_NORESP = "SELECT COALESCE(MIN(no_respawn_ms), -1) AS b FROM runs WHERE map_uid = ?";
+    const string SQL_BEST_NORESP = "SELECT COALESCE(MIN(no_respawn_ms), -1) AS b FROM runs WHERE map_uid = ? AND no_respawn_ms > 0";
     const string SQL_LAST_FINISH = """
         SELECT finish_ms
         FROM runs WHERE map_uid = ? AND finish_ms IS NOT NULL
@@ -132,6 +132,7 @@ namespace Db
             db.Execute("CREATE INDEX IF NOT EXISTS runs_map ON runs(map_uid, started_at)");
             db.Execute("CREATE INDEX IF NOT EXISTS events_run ON events(run_id, seq)");
             ok = true;
+            Checkpoint();
         } catch {
             Fail("Open", getExceptionInfo());
             @db = null;
@@ -384,7 +385,7 @@ namespace Db
                 BindSessionUpdate(statement, sessionId, wallMs, activeMs, stamp);
                 statement.Execute();
             }
-            if (cpsPerLap > 0) {
+            if (laps > 0) {
                 auto statement = db.Prepare(SQL_MAP_LAYOUT);
                 statement.Bind(1, int64(cpsPerLap));
                 statement.Bind(2, int64(laps));

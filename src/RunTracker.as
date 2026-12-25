@@ -22,6 +22,20 @@ bool ShouldTrack(CGameCtnApp@ app)
     return S_TrackOnline;
 }
 
+bool PlaygroundReady(CGameCtnApp@ app)
+{
+    auto playground = app.CurrentPlayground;
+    if (playground is null || playground.GameTerminals.Length == 0)
+        return false;
+    auto terminal = playground.GameTerminals[0];
+    return terminal !is null && terminal.UISequence_Current != CGamePlaygroundUIConfig::EUISequence::None;
+}
+
+uint MedalTime(uint timeMs)
+{
+    return timeMs == uint(-1) ? 0 : timeMs;
+}
+
 void ReadServer(CGameCtnApp@ app, MapMeta@ map)
 {
     auto network = app.Network;
@@ -160,7 +174,8 @@ class MapSession
         uint64 now = Time::Now;
         auto app = GetApp();
         bool present = S_Enabled && Db::ok && app.RootMap !is null
-            && app.CurrentPlayground !is null && app.Editor is null;
+            && app.CurrentPlayground !is null && app.Editor is null
+            && (active || PlaygroundReady(app));
         bool track = present && ShouldTrack(app);
         onlineUntracked = present && !track;
 
@@ -211,10 +226,10 @@ class MapSession
 
         meta.name = string(map.MapName);
         meta.author = string(mapInfo.AuthorNickName);
-        meta.authorTime = map.TMObjective_AuthorTime;
-        meta.goldTime = map.TMObjective_GoldTime;
-        meta.silverTime = map.TMObjective_SilverTime;
-        meta.bronzeTime = map.TMObjective_BronzeTime;
+        meta.authorTime = MedalTime(map.TMObjective_AuthorTime);
+        meta.goldTime = MedalTime(map.TMObjective_GoldTime);
+        meta.silverTime = MedalTime(map.TMObjective_SilverTime);
+        meta.bronzeTime = MedalTime(map.TMObjective_BronzeTime);
         meta.online = app.PlaygroundScript is null;
         meta.gameMode = ReadGameMode(app);
         meta.serverName = "";
@@ -345,11 +360,9 @@ int64 ReadGamePb(const string &in uid)
     if (userMgr is null || scoreMgr is null)
         return -1;
 
-    MwId userId;
-    if (userMgr.Users.Length > 0)
-        userId = userMgr.Users[0].Id;
-    else
-        userId.Value = uint(-1);
+    if (userMgr.Users.Length == 0)
+        return -1;
+    MwId userId = userMgr.Users[0].Id;
 
     uint recordTimeMs = scoreMgr.Map_GetRecord_v2(userId, uid, "PersonalBest", "", "TimeAttack", "");
     if (recordTimeMs == 0 || recordTimeMs == uint(-1))
@@ -381,7 +394,7 @@ void PbLookupCoro()
         if (pb > 0) {
             if (g_map.best < 0 || pb < g_map.best)
                 g_map.best = pb;
-            if (firstVisit)
+            if (firstVisit && g_map.sess.finishes == 0)
                 Db::SetFirstSeenPb(uid, pb);
             return;
         }
@@ -409,6 +422,9 @@ class Timers
         lastNow = now;
         idleSince = 0;
         activeMs = 0;
+        notVehicleMap = false;
+        nextActionMapCheck = 0;
+        playing = false;
     }
 
     int64 WallMs(uint64 now)
@@ -517,6 +533,12 @@ class VehicleSampler
         lastNonZeroFront = 0;
     }
 
+    void OnRunStart()
+    {
+        lastNonZeroSpeed = 0;
+        lastNonZeroFront = 0;
+    }
+
     void Sample(uint64 now)
     {
         auto vehicleState = VehicleState::ViewingPlayerState();
@@ -567,6 +589,7 @@ class VehicleSampler
     void Pick(uint64 now)
     {
         if (hasTeleportSample && now - teleportAt < 1000) {
+            hasTeleportSample = false;
             pickValid = true;
             pickPos = preTeleportPos;
             pickSpeed = preTeleportSpeed;
@@ -697,7 +720,7 @@ class RunTracker
         ev.Clear();
     }
 
-    void BeginRun()
+    void BeginRun(VehicleSampler@ vehicle)
     {
         runActive = true;
         pendingStart = false;
@@ -713,6 +736,7 @@ class RunTracker
         runActiveMs = 0;
         distance = 0;
         ev.Clear();
+        vehicle.OnRunStart();
         DebugLog("run start");
     }
 
@@ -736,7 +760,7 @@ class RunTracker
             SyncRunCounters(player);
 
             if (player.PlayerIsRacing && !player.IsFinished && (online || playing))
-                BeginRun();
+                BeginRun(vehicle);
             else if (!player.IsFinished)
                 pendingStart = true;
             return;
@@ -795,12 +819,15 @@ class RunTracker
                 return;
 
             SyncRunCounters(player);
-            BeginRun();
+            BeginRun(vehicle);
             return;
         }
 
-        if (!player.PlayerIsRacing)
+        if (!player.PlayerIsRacing) {
+            if (runActive)
+                EndRun(END_RESET, vehicle, now);
             return;
+        }
 
         if (runActive)
             EndRun(END_RESET, vehicle, now);
@@ -814,7 +841,7 @@ class RunTracker
             return;
         }
 
-        BeginRun();
+        BeginRun(vehicle);
     }
 
     void RecordCheckpoints(const MLFeed::HookRaceStatsEventsBase_V4@ race, const MLFeed::PlayerCpInfo_V4@ player,
@@ -832,8 +859,9 @@ class RunTracker
                 splitMs = cpTimes !is null && uint(trackedCp) < cpTimes.Length ? cpTimes[trackedCp] : NULL_INT;
             }
             // MLFeed counts the lap line as a waypoint but leaves it out of cpsPerLap.
-            int lap = cpsPerLap > 0 ? (trackedCp - 1) / int(cpsPerLap + 1) + 1 : NULL_INT;
-            bool isFinish = uint(trackedCp) == race.CPsToFinish;
+            int lap = laps > 0 ? (trackedCp - 1) / int(cpsPerLap + 1) + 1 : NULL_INT;
+            bool isFinish = (race.CPsToFinish > 0 && uint(trackedCp) == race.CPsToFinish)
+                || (trackedCp == player.CpCount && player.IsFinished);
 
             int eventType = isFinish ? EV_FINISH : EV_CP;
             if (vehicle.prevValid)
@@ -845,7 +873,10 @@ class RunTracker
 
             if (isFinish) {
                 finishMs = splitMs;
-                noRespawnMs = finishMs == NULL_INT ? NULL_INT : finishMs - int(player.TimeLostToRespawns);
+                if (finishMs > 0 && player.TimeLostToRespawns < uint(finishMs))
+                    noRespawnMs = finishMs - int(player.TimeLostToRespawns);
+                else
+                    noRespawnMs = NULL_INT;
                 trackedCp = player.CpCount;
                 trackedResp = player.NbRespawnsRequested;
                 EndRun(END_FINISH, vehicle, now);
@@ -895,7 +926,7 @@ class RunTracker
             hasEnd = false;
         } else {
             // Keep short resets and exits in the run count with zero race time.
-            durationMs = distance < 20.0f ? 0 : Math::Max(0, lastRaceTime);
+            durationMs = (maxCp == 0 && distance < 20.0f) ? 0 : Math::Max(0, lastRaceTime);
             vehicle.Pick(now);
             hasEnd = vehicle.pickValid;
             if (hasEnd) {

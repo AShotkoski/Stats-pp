@@ -37,6 +37,8 @@ Possible stats to display include:
 
 Everything is stored in a single SQLite file (`PluginStorage/stats-pp/stats.db`). Future versions will add an in-game viewer, but for now you can view detailed stats using the ai-generated viewer in this plugin's github, or by parsing the file in any way you see fit.
 
+The viewer (`viewer/viewer.html`) only reads the file. Tags you give maps there are kept in your browser, not in `stats.db`; use Export and Import in the Tags box to back them up or move them to another browser.
+
 ## Requirements
 
 - [MLHook](https://openplanet.dev/plugin/mlhook)
